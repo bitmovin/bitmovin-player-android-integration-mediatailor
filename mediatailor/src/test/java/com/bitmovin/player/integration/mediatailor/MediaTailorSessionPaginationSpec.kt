@@ -39,7 +39,9 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             return responses.removeFirst()
         }
 
-        override suspend fun post(url: String, body: Map<String, Any>): HttpRequestResult = HttpRequestResult.Success(body = """{"manifestUrl": "$MANIFEST_URL", "trackingUrl": "$TRACKING_URL"}""")
+        override suspend fun post(url: String, body: Map<String, Any>): HttpRequestResult = HttpRequestResult.Success(
+            body = """{"manifestUrl": "$MANIFEST_URL", "trackingUrl": "$TRACKING_URL"}""",
+        )
     }
 
     lateinit var httpClient: FakeHttpClient
@@ -90,7 +92,12 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
 
     describe("a linear session with pagination enabled") {
         beforeEach {
-            setUp(LinearAssetTypeConfig(trackingRequestPollFrequency = pollFrequency, trackingRequestPaginationEnabled = true))
+            setUp(
+                LinearAssetTypeConfig(
+                    trackingRequestPollFrequency = pollFrequency,
+                    trackingRequestPaginationEnabled = true,
+                ),
+            )
         }
 
         it("sends the first request without a token") {
@@ -119,7 +126,9 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
 
         it("replaces the ad breaks of a response without token and merges those of a response with token") {
             httpClient.responses.add(ok(avail("1", 10.0, "a1", "a2"), nextToken = "t1"))
-            httpClient.responses.add(ok(avail("1", 10.0, "a3", startOffset = 30.0) + "," + avail("2", 50.0, "b1"), nextToken = "t2"))
+            httpClient.responses.add(
+                ok(avail("1", 10.0, "a3", startOffset = 30.0) + "," + avail("2", 50.0, "b1"), nextToken = "t2"),
+            )
 
             load()
             expectThat(adIds()).isEqualTo(listOf(listOf("a1", "a2")))
@@ -136,6 +145,19 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             poll()
 
             expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+        }
+
+        it("keeps the ad verifications of a known ad when a response with token omits them") {
+            httpClient.responses.add(
+                ok(avail("1", 10.0, "a1", adVerifications = """[{"vendor": "v"}]"""), nextToken = "t1"),
+            )
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t2"))
+
+            load()
+            poll()
+
+            expectThat(session.adBreaks.value.single().ads.single().adVerificationsJson)
+                .isEqualTo("""[{"vendor":"v"}]""")
         }
 
         it("falls back to a full request after a failed request with token") {
@@ -208,12 +230,83 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             expectThat(adIds()).isEqualTo(listOf(listOf("b1")))
         }
 
+        it("sends a full request and keeps the ad breaks when the token of a response is malformed") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t%zz"))
+            httpClient.responses.add(ok(nextToken = "t2"))
+
+            load()
+            poll()
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+            poll()
+
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
+        }
+
+        it("sends no token when the token of a response is blank") {
+            httpClient.responses.add(ok(nextToken = ""))
+            httpClient.responses.add(ok(nextToken = "t2"))
+
+            load()
+            poll()
+
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
+        }
+
+        it("keeps the ad breaks and sends a full request after a response without avails") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(HttpRequestResult.Success(body = """{"nextToken": "t2"}"""))
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t3"))
+
+            load()
+            poll()
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+            poll()
+
+            expectThat(httpClient.getRequests).containsExactly(
+                TRACKING_URL,
+                "$TRACKING_URL?aws.nextToken=t1",
+                TRACKING_URL,
+            )
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+        }
+
+        it("sends the first request of a re-initialized session without a token") {
+            httpClient.responses.add(ok(nextToken = "t1"))
+            httpClient.responses.add(ok(nextToken = "t2"))
+
+            load()
+            session.initialize(
+                MediaTailorSessionConfig(
+                    sessionInitUrl = "https://example.com/session-init",
+                    assetType = MediaTailorAssetType.Linear(
+                        LinearAssetTypeConfig(
+                            trackingRequestPollFrequency = pollFrequency,
+                            trackingRequestPaginationEnabled = true,
+                        ),
+                    ),
+                ),
+            )
+            load()
+
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
+        }
+
         it("sends a full request after the source was unloaded") {
             httpClient.responses.add(ok(nextToken = "t1"))
             httpClient.responses.add(ok(nextToken = "t2"))
 
             load()
             unloadedFlow.emit(SourceEvent.Unloaded())
+            load()
+
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
+        }
+
+        it("sends a full request after a source was loaded without an unload in between") {
+            httpClient.responses.add(ok(nextToken = "t1"))
+            httpClient.responses.add(ok(nextToken = "t2"))
+
+            load()
             load()
 
             expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
@@ -239,6 +332,16 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             expectThat(adIds()).isEqualTo(listOf(listOf("b1")))
         }
 
+        it("keeps the ad breaks after a response without avails") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1")))
+            httpClient.responses.add(HttpRequestResult.Success(body = """{"nextToken": "t2"}"""))
+
+            load()
+            poll()
+
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+        }
+
         it("emits no ad breaks before a response") {
             expectThat(session.adBreaks.value).isEmpty()
         }
@@ -248,11 +351,12 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
 private const val TRACKING_URL = "https://example.com/tracking"
 private const val MANIFEST_URL = "https://example.com/manifest.m3u8"
 
-private fun avail(availId: String, start: Double, vararg adIds: String, startOffset: Double = 0.0): String {
+private fun avail(availId: String, start: Double, vararg adIds: String, startOffset: Double = 0.0, adVerifications: String? = null): String {
     val ads = adIds.mapIndexed { index, adId ->
         val adStart = start + startOffset + index * 15
+        val verifications = adVerifications?.let { """, "adVerifications": $it""" }.orEmpty()
         """{"adId": "$adId", "duration": "PT15S", "durationInSeconds": 15.0, "startTime": "PT${adStart}S",
-            "startTimeInSeconds": $adStart, "trackingEvents": []}"""
+            "startTimeInSeconds": $adStart, "trackingEvents": []$verifications}"""
     }
     return """{"availId": "$availId", "duration": "PT30S", "durationInSeconds": 30.0, "startTime": "PT${start}S",
         "startTimeInSeconds": $start, "adMarkerDuration": "PT30S", "ads": [${ads.joinToString(",")}]}"""

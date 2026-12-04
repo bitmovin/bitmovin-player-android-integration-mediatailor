@@ -173,6 +173,10 @@ class AdsMapperSpec : DescribeSpec({
             expectThat(mapAd("")).isNull()
         }
 
+        it("maps null adVerifications to null") {
+            expectThat(mapAd(""", "adVerifications": null""")).isNull()
+        }
+
         it("maps empty adVerifications to empty JSON array") {
             expectThat(mapAd(""", "adVerifications": []""")) isEqualTo "[]"
         }

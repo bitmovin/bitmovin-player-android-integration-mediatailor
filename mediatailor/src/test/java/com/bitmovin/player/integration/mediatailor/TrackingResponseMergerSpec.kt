@@ -4,6 +4,13 @@ import com.bitmovin.player.integration.mediatailor.model.Ad
 import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import io.kotest.core.spec.style.DescribeSpec
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import strikt.api.expectThat
 import strikt.assertions.containsExactly
 import strikt.assertions.containsExactlyInAnyOrder
@@ -31,7 +38,11 @@ class TrackingResponseMergerSpec : DescribeSpec({
         }
 
         describe("when a known avail re-appears with only the new ad") {
-            val existing = avail("1", 10.0, ads = listOf(ad("a1", 10.0, events("a1", 3)), ad("a2", 25.0, events("a2", 2))))
+            val existing = avail(
+                "1",
+                10.0,
+                ads = listOf(ad("a1", 10.0, events("a1", 3)), ad("a2", 25.0, events("a2", 2))),
+            )
             val incoming = avail("1", 10.0, ads = listOf(ad("a3", 40.0, events("a3", 2))))
 
             it("keeps the known ads and adds the new one") {
@@ -128,6 +139,54 @@ class TrackingResponseMergerSpec : DescribeSpec({
                 expectThat(result.single().ads.single().trackingEvents).hasSize(3)
             }
         }
+
+        describe("adVerifications of a re-appearing ad") {
+            val known = JsonPrimitive("known")
+            val new = JsonPrimitive("new")
+
+            it("keeps the known adVerifications when the incoming ad has none") {
+                val existing = avail("1", 10.0, ads = listOf(ad("a1", 10.0, emptyList(), adVerifications = known)))
+                val incoming = avail("1", 10.0, ads = listOf(ad("a1", 10.0, emptyList())))
+
+                val result = mergeAvails(listOf(existing), listOf(incoming))
+
+                expectThat(result.single().ads.single().adVerifications).isEqualTo(known)
+            }
+
+            it("takes the incoming adVerifications when present") {
+                val existing = avail("1", 10.0, ads = listOf(ad("a1", 10.0, emptyList(), adVerifications = known)))
+                val incoming = avail("1", 10.0, ads = listOf(ad("a1", 10.0, emptyList(), adVerifications = new)))
+
+                val result = mergeAvails(listOf(existing), listOf(incoming))
+
+                expectThat(result.single().ads.single().adVerifications).isEqualTo(new)
+            }
+        }
+
+        describe("patch 0003: empty or null adVerifications on a re-appearing ad") {
+            val known = verifications("http://x/known.js")
+            val existing = avail("1", 10.0, ads = listOf(ad("a1", 10.0, events("a1", 2), adVerifications = known)))
+
+            fun mergedAd(incomingAd: Ad) = mergeAvails(
+                listOf(existing),
+                listOf(avail("1", 10.0, ads = listOf(incomingAd))),
+            ).single().ads.single()
+
+            it("keeps known verifications for JsonNull") {
+                expectThat(mergedAd(ad("a1", 10.0, emptyList(), adVerifications = JsonNull)).adVerifications)
+                    .isEqualTo(known)
+            }
+
+            it("keeps known verifications for an empty array") {
+                expectThat(mergedAd(ad("a1", 10.0, emptyList(), adVerifications = JsonArray(emptyList()))).adVerifications)
+                    .isEqualTo(known)
+            }
+
+            it("takes non-empty incoming verifications") {
+                val new = verifications("http://x/new.js")
+                expectThat(mergedAd(ad("a1", 10.0, emptyList(), adVerifications = new)).adVerifications).isEqualTo(new)
+            }
+        }
     }
 
     describe("withNextToken") {
@@ -166,13 +225,14 @@ private fun avail(id: String, start: Double, duration: Double = 30.0, ads: List<
     adMarkerDuration = "PT${duration}S",
 )
 
-private fun ad(id: String, start: Double, trackingEvents: List<TrackingEvent>) = Ad(
+private fun ad(id: String, start: Double, trackingEvents: List<TrackingEvent>, adVerifications: JsonElement? = null) = Ad(
     adId = id,
     duration = "PT15S",
     durationInSeconds = 15.0,
     startTime = "PT${start}S",
     startTimeInSeconds = start,
     trackingEvents = trackingEvents,
+    adVerifications = adVerifications,
 )
 
 private fun event(eventId: String, eventType: String, beaconUrl: String, startTime: Double = 10.0) = TrackingEvent(
@@ -186,3 +246,7 @@ private fun event(eventId: String, eventType: String, beaconUrl: String, startTi
 )
 
 private fun events(eventId: String, count: Int) = (1..count).map { event(eventId, "type$it", "http://x/$eventId/$it") }
+
+private fun verifications(resource: String) = buildJsonArray {
+    add(buildJsonObject { put("javaScriptResource", resource) })
+}

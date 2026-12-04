@@ -5,7 +5,7 @@ import kotlinx.serialization.json.JsonElement
 
 @Serializable
 internal data class MediaTailorTrackingResponse(
-    val avails: List<Avail> = emptyList(),
+    val avails: List<Avail>,
     val nextToken: String? = null,
 )
 

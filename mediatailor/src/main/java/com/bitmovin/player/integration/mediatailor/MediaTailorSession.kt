@@ -61,6 +61,7 @@ internal class DefaultMediaTailorSession(
                     MediaTailorAssetType.Vod -> mainScope.launch { fetchTrackingData() }
                     is MediaTailorAssetType.Linear -> {
                         refreshTrackingResponseJob?.cancel()
+                        clearPaginationState()
                         refreshTrackingResponseJob = continuouslyFetchTrackingDataJob(
                             assetType.config.trackingRequestPollFrequency,
                         )
@@ -96,6 +97,7 @@ internal class DefaultMediaTailorSession(
 
             this@DefaultMediaTailorSession.sessionConfig = sessionConfig
             this@DefaultMediaTailorSession.trackingUrl = trackingUrl
+            clearPaginationState()
 
             return@withContext SessionInitializationResult.Success(manifestUrl = manifestUrl)
         }
@@ -134,14 +136,14 @@ internal class DefaultMediaTailorSession(
      *
      * - Without a token, the response contains all avails and replaces the known avails.
      * - With a token, the response only contains what is new and is merged into the known avails.
-     * - If a request with a token fails, the token is dropped so that the next request is a full one. The known avails
-     *   are kept.
+     * - If a request with a token fails (including building its URL), the token is dropped so that the next request is
+     *   a full one. The known avails are kept.
      */
     private suspend fun requestPagedTrackingData(trackingUrl: String) {
         // Captured before sending, the state must not be read again to decide how to handle the response.
         val requestToken = nextToken
-        val url = if (requestToken == null) trackingUrl else trackingUrl.withNextToken(requestToken)
         val response = try {
+            val url = if (requestToken == null) trackingUrl else trackingUrl.withNextToken(requestToken)
             requestTrackingData(url)
         } catch (e: CancellationException) {
             throw e
@@ -152,7 +154,7 @@ internal class DefaultMediaTailorSession(
             throw e
         }
         pagedAvails = if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails)
-        nextToken = response.nextToken
+        nextToken = response.nextToken?.takeIf { it.isNotBlank() }
         _adBreaks.update { adsMapper.mapAdBreaks(pagedAvails) }
     }
 

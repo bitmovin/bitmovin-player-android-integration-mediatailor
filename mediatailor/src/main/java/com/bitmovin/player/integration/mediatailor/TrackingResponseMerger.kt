@@ -5,6 +5,9 @@ import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import java.net.URLDecoder
 import java.net.URLEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 
 /**
  * Merges a partial (paged) tracking response into the already known avails.
@@ -12,7 +15,8 @@ import java.net.URLEncoder
  * Only adds or updates, never removes: an avail, ad or tracking event missing from a paged response only means that
  * there is nothing new for it. The start time and duration of an avail/ad jitter between responses, so avails are
  * matched by `availId`, ads by `adId` and tracking events by `(eventId, eventType, beaconUrls)` (`eventId` is not
- * unique within an ad). On a match, the incoming value wins. The result is sorted by start time.
+ * unique within an ad). On a match, the incoming value wins, except for `adVerifications`, which is kept from the
+ * known ad if the incoming ad has none. The result is sorted by start time.
  */
 internal fun mergeAvails(existing: List<Avail>, incoming: List<Avail>): List<Avail> {
     val merged = LinkedHashMap<String, Avail>()
@@ -36,11 +40,21 @@ private fun mergeAds(existing: List<Ad>, incoming: List<Ad>): List<Ad> {
         merged[incomingAd.adId] = if (existingAd == null) {
             incomingAd
         } else {
-            incomingAd.copy(trackingEvents = mergeTrackingEvents(existingAd.trackingEvents, incomingAd.trackingEvents))
+            incomingAd.copy(
+                trackingEvents = mergeTrackingEvents(existingAd.trackingEvents, incomingAd.trackingEvents),
+                adVerifications = if (incomingAd.adVerifications.isNullOrEmptyArray()) {
+                    existingAd.adVerifications
+                } else {
+                    incomingAd.adVerifications
+                },
+            )
         }
     }
     return merged.values.sortedBy { it.startTimeInSeconds }
 }
+
+private fun JsonElement?.isNullOrEmptyArray(): Boolean =
+    this == null || this is JsonNull || (this is JsonArray && isEmpty())
 
 private fun mergeTrackingEvents(existing: List<TrackingEvent>, incoming: List<TrackingEvent>): List<TrackingEvent> {
     val merged = LinkedHashMap<Triple<String, String, List<String>>, TrackingEvent>()
