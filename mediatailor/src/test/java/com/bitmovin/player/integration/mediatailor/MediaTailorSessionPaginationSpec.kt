@@ -313,6 +313,36 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         }
     }
 
+    describe("a linear session with pagination enabled and a retention") {
+        beforeEach {
+            setUp(
+                LinearAssetTypeConfig(
+                    trackingRequestPollFrequency = pollFrequency,
+                    trackingRequestPaginationEnabled = true,
+                    trackingRetention = 20.seconds,
+                ),
+            )
+        }
+
+        it("drops ad breaks that ended before the retention") {
+            // the avails end at 40, 60 and 80
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(avail("2", 30.0, "b1"), nextToken = "t2"))
+            httpClient.responses.add(ok(avail("3", 50.0, "c1"), nextToken = "t3"))
+            httpClient.responses.add(ok(nextToken = "t4"))
+
+            load()
+            poll()
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1"), listOf("b1")))
+
+            poll()
+            expectThat(adIds()).isEqualTo(listOf(listOf("b1"), listOf("c1")))
+
+            poll()
+            expectThat(adIds()).isEqualTo(listOf(listOf("b1"), listOf("c1")))
+        }
+    }
+
     describe("a linear session with pagination disabled") {
         beforeEach {
             setUp(LinearAssetTypeConfig(trackingRequestPollFrequency = pollFrequency))

@@ -153,7 +153,9 @@ internal class DefaultMediaTailorSession(
             }
             throw e
         }
-        pagedAvails = if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails)
+        val retention = (sessionConfig?.assetType as? MediaTailorAssetType.Linear)?.config?.trackingRetention
+        pagedAvails = (if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails))
+            .dropOlderThan(retention)
         nextToken = response.nextToken?.takeIf { it.isNotBlank() }
         _adBreaks.update { adsMapper.mapAdBreaks(pagedAvails) }
     }

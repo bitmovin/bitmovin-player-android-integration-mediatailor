@@ -5,6 +5,8 @@ import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import java.net.URLDecoder
 import java.net.URLEncoder
+import kotlin.time.Duration
+import kotlin.time.DurationUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -61,6 +63,23 @@ private fun mergeTrackingEvents(existing: List<TrackingEvent>, incoming: List<Tr
     (existing + incoming).forEach { merged[Triple(it.eventId, it.eventType, it.beaconUrls)] = it }
     return merged.values.toList()
 }
+
+/**
+ * Drops avails that ended more than [retention] before the end of the newest known avail.
+ *
+ * Merging paged responses only ever adds avails, so on a long linear stream the known avails would grow without
+ * bound. This bounds them by time. It only uses `startTimeInSeconds` and `durationInSeconds`, which are on the same
+ * timeline for every avail of a session and are present for HLS and DASH alike, so it does not depend on the avail ids.
+ * The newest avail is always kept. Without a [retention] nothing is dropped.
+ */
+internal fun List<Avail>.dropOlderThan(retention: Duration?): List<Avail> {
+    if (retention == null) return this
+    val newestEnd = maxOfOrNull { it.endInSeconds() } ?: return this
+    val cutoff = newestEnd - retention.toDouble(DurationUnit.SECONDS)
+    return filter { it.endInSeconds() >= cutoff }
+}
+
+private fun Avail.endInSeconds(): Double = startTimeInSeconds + durationInSeconds
 
 /**
  * Appends the `aws.nextToken` query parameter to this url, keeping existing query parameters.

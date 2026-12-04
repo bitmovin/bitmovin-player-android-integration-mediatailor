@@ -4,6 +4,8 @@ import com.bitmovin.player.integration.mediatailor.model.Ad
 import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import io.kotest.core.spec.style.DescribeSpec
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -15,6 +17,7 @@ import strikt.api.expectThat
 import strikt.assertions.containsExactly
 import strikt.assertions.containsExactlyInAnyOrder
 import strikt.assertions.hasSize
+import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
 
 class TrackingResponseMergerSpec : DescribeSpec({
@@ -186,6 +189,47 @@ class TrackingResponseMergerSpec : DescribeSpec({
                 val new = verifications("http://x/new.js")
                 expectThat(mergedAd(ad("a1", 10.0, emptyList(), adVerifications = new)).adVerifications).isEqualTo(new)
             }
+        }
+    }
+
+    describe("dropOlderThan") {
+        // ends at 40, 60 and 80
+        val avails = listOf(avail("386", 10.0), avail("392", 30.0), avail("398", 50.0))
+
+        fun ids(retention: Duration?) = avails.dropOlderThan(retention).map { it.availId }
+
+        it("keeps everything without a retention") {
+            expectThat(ids(null)).containsExactly("386", "392", "398")
+        }
+
+        it("keeps everything that is within the retention") {
+            expectThat(ids(100.seconds)).containsExactly("386", "392", "398")
+        }
+
+        it("keeps an avail that ends exactly at the cutoff") {
+            expectThat(ids(40.seconds)).containsExactly("386", "392", "398")
+        }
+
+        it("drops avails that ended before the cutoff") {
+            expectThat(ids(30.seconds)).containsExactly("392", "398")
+        }
+
+        it("always keeps the newest avail") {
+            expectThat(ids(Duration.ZERO)).containsExactly("398")
+        }
+
+        it("keeps a single avail") {
+            expectThat(listOf(avail("386", 10.0)).dropOlderThan(Duration.ZERO).map { it.availId })
+                .containsExactly("386")
+        }
+
+        it("handles an empty list") {
+            expectThat(emptyList<Avail>().dropOlderThan(10.seconds)).isEmpty()
+        }
+
+        it("does not depend on the avail ids, so DASH style ids are pruned too") {
+            val dash = listOf(avail("PT10S_1", 10.0), avail("PT30S_1", 30.0), avail("PT50S_1", 50.0))
+            expectThat(dash.dropOlderThan(30.seconds).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
         }
     }
 
