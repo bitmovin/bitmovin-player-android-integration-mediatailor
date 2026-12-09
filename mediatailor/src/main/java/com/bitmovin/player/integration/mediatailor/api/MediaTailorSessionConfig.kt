@@ -74,7 +74,7 @@ public class LinearAssetTypeConfig(
      *   until a response arrives.
      * - When set to `false`, every request returns (and replaces) all ad breaks.
      *
-     * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#ad-reporting-client-side-paging
+     * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#gettracking
      */
     public val trackingRequestPaginationEnabled: Boolean = false,
     /**
