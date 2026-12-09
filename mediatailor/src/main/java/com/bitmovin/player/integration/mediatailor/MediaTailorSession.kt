@@ -10,6 +10,7 @@ import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.MediaTailorSessionInitializationResponse
 import com.bitmovin.player.integration.mediatailor.model.MediaTailorTrackingResponse
 import com.bitmovin.player.integration.mediatailor.network.HttpClient
+import com.bitmovin.player.integration.mediatailor.network.HttpRequestResult
 import com.bitmovin.player.integration.mediatailor.network.isSuccess
 import com.bitmovin.player.integration.mediatailor.util.Disposable
 import com.bitmovin.player.integration.mediatailor.util.eventFlow
@@ -136,8 +137,11 @@ internal class DefaultMediaTailorSession(
      *
      * - Without a token, the response contains all avails and replaces the known avails.
      * - With a token, the response only contains what is new and is merged into the known avails.
-     * - If a request with a token fails (including building its URL), the token is dropped so that the next request is
-     *   a full one. The known avails are kept.
+     * - If a request with a token fails in a way that makes the token unusable, the token is dropped so that the next
+     *   request is a full one: an HTTP 4xx response (e.g. an expired token) or a response that cannot be parsed. A
+     *   token that cannot be put into the URL is not stored in the first place. On a network error or any other HTTP
+     *   error (e.g. 5xx), the token is kept and sent again with the next request, because it does not depend on server
+     *   state. The known avails are kept either way.
      */
     private suspend fun requestPagedTrackingData(trackingUrl: String) {
         // Captured before sending, the state must not be read again to decide how to handle the response.
@@ -148,15 +152,19 @@ internal class DefaultMediaTailorSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (requestToken != null) {
+            if (requestToken != null && e.invalidatesNextToken()) {
                 nextToken = null
             }
             throw e
         }
+        // A token that cannot be sent is not stored, so the next poll is a full request instead of no request.
+        nextToken = response.nextToken?.takeIf { it.isNotBlank() && it.isUsableAsNextToken() }
+        // Most responses with token contain nothing new: then the known avails are unchanged and need no re-mapping.
+        if (requestToken != null && response.avails.isEmpty()) return
+
         val retention = (sessionConfig?.assetType as? MediaTailorAssetType.Linear)?.config?.trackingRetention
         pagedAvails = (if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails))
             .dropOlderThan(retention)
-        nextToken = response.nextToken?.takeIf { it.isNotBlank() }
         _adBreaks.update { adsMapper.mapAdBreaks(pagedAvails) }
     }
 
@@ -191,10 +199,10 @@ internal class DefaultMediaTailorSession(
      */
     private suspend fun requestTrackingData(trackingUrl: String): MediaTailorTrackingResponse {
         val response = httpClient.get(trackingUrl)
-        return if (response.isSuccess) {
-            json.decodeFromString<MediaTailorTrackingResponse>(response.body!!)
+        return if (response is HttpRequestResult.Failure) {
+            throw TrackingRequestException(response.statusCode)
         } else {
-            throw IOException("Failed to refresh MediaTailor session")
+            json.decodeFromString<MediaTailorTrackingResponse>(response.body!!)
         }
     }
 
@@ -204,4 +212,24 @@ internal class DefaultMediaTailorSession(
         clearPaginationState()
         mainScope.cancel()
     }
+}
+
+/**
+ * A failed tracking request. [statusCode] is the HTTP response code, or `null` if no response was received.
+ */
+internal class TrackingRequestException(val statusCode: Int?) :
+    IOException("Failed to refresh MediaTailor session" + (statusCode?.let { " (HTTP $it)" } ?: ""))
+
+/**
+ * Whether a failed paged request makes its `aws.nextToken` unusable:
+ * - HTTP 4xx: the token was rejected, e.g. because it expired.
+ * - A response that cannot be parsed, or a token that cannot be put into the URL
+ *   (both [IllegalArgumentException], which includes [kotlinx.serialization.SerializationException]).
+ *
+ * A network error or any other HTTP error (e.g. 5xx) does not: the token encodes a stream position, not server state.
+ */
+private fun Throwable.invalidatesNextToken(): Boolean = when (this) {
+    is TrackingRequestException -> statusCode in 400..499
+    is IOException -> false
+    else -> true
 }

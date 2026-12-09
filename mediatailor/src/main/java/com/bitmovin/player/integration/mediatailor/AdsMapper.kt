@@ -1,8 +1,13 @@
 package com.bitmovin.player.integration.mediatailor
 
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorAdBreak
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorAdVerification
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorLinearAd
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorTrackingEvent
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorVerificationExecutableResource
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorVerificationJavaScriptResource
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorVerificationTrackingEvent
+import com.bitmovin.player.integration.mediatailor.model.AdVerification
 import com.bitmovin.player.integration.mediatailor.model.Avail
 
 internal interface AdsMapper {
@@ -29,7 +34,7 @@ internal class DefaultAdsMapper : AdsMapper {
                                 beaconUrls = trackingEvent.beaconUrls,
                             )
                         },
-                        adVerificationsJson = ad.adVerifications?.toString(),
+                        adVerifications = ad.adVerifications.orEmpty().map { it.toMediaTailorAdVerification() },
                     )
                 },
                 scheduleTime = avail.startTimeInSeconds,
@@ -40,3 +45,26 @@ internal class DefaultAdsMapper : AdsMapper {
         }
     }
 }
+
+private fun AdVerification.toMediaTailorAdVerification() = MediaTailorAdVerification(
+    vendor = vendor,
+    javaScriptResources = javaScriptResource.orEmpty().map {
+        MediaTailorVerificationJavaScriptResource(
+            apiFramework = it.apiFramework,
+            browserOptional = it.browserOptional,
+            uri = it.uri,
+        )
+    },
+    executableResources = executableResource.orEmpty().map {
+        MediaTailorVerificationExecutableResource(
+            apiFramework = it.apiFramework,
+            type = it.type,
+            uri = it.uri,
+            language = it.language,
+        )
+    },
+    trackingEvents = trackingEvents.orEmpty().map {
+        MediaTailorVerificationTrackingEvent(event = it.event, uri = it.uri)
+    },
+    verificationParameters = verificationParameters,
+)

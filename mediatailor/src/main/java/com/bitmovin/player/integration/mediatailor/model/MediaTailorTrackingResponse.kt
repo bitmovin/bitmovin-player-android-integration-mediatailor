@@ -1,7 +1,17 @@
 package com.bitmovin.player.integration.mediatailor.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 internal data class MediaTailorTrackingResponse(
@@ -28,8 +38,71 @@ internal data class Ad(
     val startTime: String,
     val startTimeInSeconds: Double,
     val trackingEvents: List<TrackingEvent>,
-    val adVerifications: JsonElement? = null,
+    val adVerifications: List<AdVerification>? = null,
 )
+
+/**
+ * MediaTailor `adVerifications` entry, mapped from VAST `AdVerifications/Verification`.
+ *
+ * All fields are optional, because neither MediaTailor nor VAST guarantee their presence in the JSON.
+ *
+ * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side-ad-tracking-schema.html
+ */
+@Serializable
+internal data class AdVerification(
+    val vendor: String? = null,
+    val javaScriptResource: List<VerificationJavaScriptResource>? = null,
+    val executableResource: List<VerificationExecutableResource>? = null,
+    val trackingEvents: List<VerificationTrackingEvent>? = null,
+    @Serializable(with = AnyJsonAsStringSerializer::class)
+    val verificationParameters: String? = null,
+)
+
+@Serializable
+internal data class VerificationJavaScriptResource(
+    val apiFramework: String? = null,
+    /** MediaTailor documents a string (`"true"`/`"false"`), VAST a boolean, so both are accepted. */
+    @Serializable(with = AnyJsonAsStringSerializer::class)
+    val browserOptional: String? = null,
+    val uri: String? = null,
+)
+
+@Serializable
+internal data class VerificationExecutableResource(
+    val apiFramework: String? = null,
+    val type: String? = null,
+    val uri: String? = null,
+    val language: String? = null,
+)
+
+@Serializable
+internal data class VerificationTrackingEvent(
+    val event: String? = null,
+    val uri: String? = null,
+)
+
+/**
+ * Decodes any JSON value into a string: a primitive to its content, an object or array to its JSON text and `null` to
+ * `null`. Used for fields whose JSON type is not reliable, so that a different type does not drop the whole entry.
+ */
+internal object AnyJsonAsStringSerializer : KSerializer<String?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("AnyJsonAsString", PrimitiveKind.STRING).nullable
+
+    override fun deserialize(decoder: Decoder): String? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return decoder.decodeString()
+        return when (val element = jsonDecoder.decodeJsonElement()) {
+            is JsonNull -> null
+            is JsonPrimitive -> element.content
+            else -> element.toString()
+        }
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override fun serialize(encoder: Encoder, value: String?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeString(value)
+    }
+}
 
 @Serializable
 internal data class TrackingEvent(

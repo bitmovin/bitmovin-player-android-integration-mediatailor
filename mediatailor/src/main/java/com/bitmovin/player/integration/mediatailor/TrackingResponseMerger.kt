@@ -7,9 +7,6 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlin.time.Duration
 import kotlin.time.DurationUnit
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 
 /**
  * Merges a partial (paged) tracking response into the already known avails.
@@ -44,19 +41,13 @@ private fun mergeAds(existing: List<Ad>, incoming: List<Ad>): List<Ad> {
         } else {
             incomingAd.copy(
                 trackingEvents = mergeTrackingEvents(existingAd.trackingEvents, incomingAd.trackingEvents),
-                adVerifications = if (incomingAd.adVerifications.isNullOrEmptyArray()) {
-                    existingAd.adVerifications
-                } else {
-                    incomingAd.adVerifications
-                },
+                // MediaTailor repeats a known ad with `"adVerifications": []`, which must not drop the known ones.
+                adVerifications = incomingAd.adVerifications?.takeIf { it.isNotEmpty() } ?: existingAd.adVerifications,
             )
         }
     }
     return merged.values.sortedBy { it.startTimeInSeconds }
 }
-
-private fun JsonElement?.isNullOrEmptyArray(): Boolean =
-    this == null || this is JsonNull || (this is JsonArray && isEmpty())
 
 private fun mergeTrackingEvents(existing: List<TrackingEvent>, incoming: List<TrackingEvent>): List<TrackingEvent> {
     val merged = LinkedHashMap<Triple<String, String, List<String>>, TrackingEvent>()
@@ -88,10 +79,23 @@ private fun Avail.endInSeconds(): Double = startTimeInSeconds + durationInSecond
  * encoded exactly once, so that base64 characters (`+`, `/`, `=`) are always sent percent-encoded.
  */
 internal fun String.withNextToken(nextToken: String): String {
-    // URLDecoder turns `+` into a space, but in a base64 token it is a literal plus.
-    val decodedToken = URLDecoder.decode(nextToken.replace("+", "%2B"), "UTF-8")
+    val decodedToken = decodeNextToken(nextToken)
     // URLEncoder encodes a space as `+`, which is not a valid percent-encoding in this context.
     val encodedToken = URLEncoder.encode(decodedToken, "UTF-8").replace("+", "%20")
     val separator = if (contains('?')) "&" else "?"
     return "$this${separator}aws.nextToken=$encodedToken"
 }
+
+/**
+ * Whether this `aws.nextToken` can be sent with [withNextToken], i.e. it contains no malformed percent-encoding.
+ */
+internal fun String.isUsableAsNextToken(): Boolean = try {
+    decodeNextToken(this)
+    true
+} catch (e: IllegalArgumentException) {
+    false
+}
+
+private fun decodeNextToken(nextToken: String): String =
+    // URLDecoder turns `+` into a space, but in a base64 token it is a literal plus.
+    URLDecoder.decode(nextToken.replace("+", "%2B"), "UTF-8")

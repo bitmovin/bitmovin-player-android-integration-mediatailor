@@ -68,11 +68,13 @@ public class LinearAssetTypeConfig(
      * Whether the TrackingUrl is paged with the `aws.nextToken` query parameter.
      * - When set to `true`, the `nextToken` of each tracking response is sent with the next request, so MediaTailor
      *   only returns the beacons that are new since the previous response. The partial responses are merged into the
-     *   already known ad breaks. If a request that carries a token fails, the next request is sent without a token and
-     *   replaces the known ad breaks.
+     *   already known ad breaks. On an HTTP 4xx response (e.g. an expired token) or a response that cannot be parsed,
+     *   the token is dropped and the next request returns (and replaces) all ad breaks. On a network error or any
+     *   other HTTP error (e.g. 5xx), the token is kept and sent again with the next poll. The known ad breaks are kept
+     *   until a response arrives.
      * - When set to `false`, every request returns (and replaces) all ad breaks.
      *
-     * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#ad-reporting-client-side-paging
+     * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#gettracking
      */
     public val trackingRequestPaginationEnabled: Boolean = false,
     /**

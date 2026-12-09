@@ -13,8 +13,10 @@ internal sealed class HttpRequestResult(val body: String?) {
     /**
      * Represents a failed HTTP request that either resulted in an HTTP response code not between 200 and 299 or an
      * [IOException] that occurred during the request.
+     *
+     * [statusCode] is the HTTP response code, or `null` if no response was received.
      */
-    class Failure(body: String? = null, val exception: IOException? = null) :
+    class Failure(body: String? = null, val exception: IOException? = null, val statusCode: Int? = null) :
         HttpRequestResult(body)
 }
 
