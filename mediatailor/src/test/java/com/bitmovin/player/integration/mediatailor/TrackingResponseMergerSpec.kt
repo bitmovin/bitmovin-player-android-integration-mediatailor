@@ -14,6 +14,8 @@ import strikt.assertions.containsExactlyInAnyOrder
 import strikt.assertions.hasSize
 import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
+import strikt.assertions.isFalse
+import strikt.assertions.isTrue
 
 class TrackingResponseMergerSpec : DescribeSpec({
     describe("mergeAvails") {
@@ -210,6 +212,18 @@ class TrackingResponseMergerSpec : DescribeSpec({
         it("does not depend on the avail ids, so DASH style ids are pruned too") {
             val dash = listOf(avail("PT10S_1", 10.0), avail("PT30S_1", 30.0), avail("PT50S_1", 50.0))
             expectThat(dash.dropOlderThan(30.seconds).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
+        }
+    }
+
+    describe("isUsableAsNextToken") {
+        it("accepts raw and percent-encoded base64 tokens") {
+            expectThat("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ==".isUsableAsNextToken()).isTrue()
+            expectThat("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ%3D%3D".isUsableAsNextToken()).isTrue()
+        }
+
+        it("rejects a token with a malformed percent-encoding") {
+            expectThat("t%zz".isUsableAsNextToken()).isFalse()
+            expectThat("t%".isUsableAsNextToken()).isFalse()
         }
     }
 

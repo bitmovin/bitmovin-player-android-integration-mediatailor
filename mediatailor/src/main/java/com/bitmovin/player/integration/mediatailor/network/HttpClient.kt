@@ -43,10 +43,11 @@ internal class DefaultHttpClient : HttpClient {
             urlConnection = URL(url).openConnection() as HttpURLConnection
             configureHttpURLConnection(urlConnection)
 
-            if (urlConnection.responseCode.isSuccessfulHttpResponse()) {
+            val responseCode = urlConnection.responseCode
+            if (responseCode.isSuccessfulHttpResponse()) {
                 HttpRequestResult.Success(body = urlConnection.inputStream.readUtf8String())
             } else {
-                HttpRequestResult.Failure(body = urlConnection.errorStream?.readUtf8String())
+                HttpRequestResult.Failure(body = urlConnection.errorStream?.readUtf8String(), statusCode = responseCode)
             }
         } catch (exception: IOException) {
             HttpRequestResult.Failure(exception = exception)

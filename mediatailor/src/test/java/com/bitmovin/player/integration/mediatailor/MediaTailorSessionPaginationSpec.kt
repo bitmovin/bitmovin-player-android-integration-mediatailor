@@ -11,6 +11,7 @@ import com.bitmovin.player.integration.mediatailor.util.eventFlow
 import io.kotest.core.spec.style.DescribeSpec
 import io.mockk.every
 import io.mockk.mockk
+import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -160,9 +161,11 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
                 .isEqualTo(listOf("v"))
         }
 
-        it("falls back to a full request after a failed request with token") {
+        it("falls back to a full request after an HTTP 4xx response to a request with token") {
             httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
-            httpClient.responses.add(HttpRequestResult.Failure(body = """{"message": "bad token"}"""))
+            httpClient.responses.add(
+                HttpRequestResult.Failure(body = """{"message": "bad token"}""", statusCode = 400),
+            )
             httpClient.responses.add(ok(avail("1", 10.0, "a1", "a2"), nextToken = "t2"))
             httpClient.responses.add(ok(nextToken = "t2"))
 
@@ -179,6 +182,40 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
                 "$TRACKING_URL?aws.nextToken=t2",
             )
             expectThat(adIds()).isEqualTo(listOf(listOf("a1", "a2")))
+        }
+
+        it("keeps the token after a network error and sends it again") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(HttpRequestResult.Failure(exception = IOException("no connection")))
+            httpClient.responses.add(ok(avail("2", 50.0, "b1"), nextToken = "t2"))
+
+            load()
+            poll()
+            poll()
+
+            expectThat(httpClient.getRequests).containsExactly(
+                TRACKING_URL,
+                "$TRACKING_URL?aws.nextToken=t1",
+                "$TRACKING_URL?aws.nextToken=t1",
+            )
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1"), listOf("b1")))
+        }
+
+        it("keeps the token after an HTTP 5xx response and sends it again") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(HttpRequestResult.Failure(statusCode = 503))
+            httpClient.responses.add(ok(nextToken = "t2"))
+
+            load()
+            poll()
+            poll()
+
+            expectThat(httpClient.getRequests).containsExactly(
+                TRACKING_URL,
+                "$TRACKING_URL?aws.nextToken=t1",
+                "$TRACKING_URL?aws.nextToken=t1",
+            )
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
         }
 
         it("falls back to a full request when a response with token cannot be parsed") {
@@ -230,16 +267,21 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             expectThat(adIds()).isEqualTo(listOf(listOf("b1")))
         }
 
-        it("sends a full request and keeps the ad breaks when the token of a response is malformed") {
+        it("does not store a malformed token and sends a full request on the next poll") {
             httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t%zz"))
-            httpClient.responses.add(ok(nextToken = "t2"))
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t2"))
+            httpClient.responses.add(ok(nextToken = "t3"))
 
             load()
             poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
             poll()
 
-            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
+            expectThat(httpClient.getRequests).containsExactly(
+                TRACKING_URL,
+                TRACKING_URL,
+                "$TRACKING_URL?aws.nextToken=t2",
+            )
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
         }
 
         it("sends no token when the token of a response is blank") {

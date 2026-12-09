@@ -79,10 +79,23 @@ private fun Avail.endInSeconds(): Double = startTimeInSeconds + durationInSecond
  * encoded exactly once, so that base64 characters (`+`, `/`, `=`) are always sent percent-encoded.
  */
 internal fun String.withNextToken(nextToken: String): String {
-    // URLDecoder turns `+` into a space, but in a base64 token it is a literal plus.
-    val decodedToken = URLDecoder.decode(nextToken.replace("+", "%2B"), "UTF-8")
+    val decodedToken = decodeNextToken(nextToken)
     // URLEncoder encodes a space as `+`, which is not a valid percent-encoding in this context.
     val encodedToken = URLEncoder.encode(decodedToken, "UTF-8").replace("+", "%20")
     val separator = if (contains('?')) "&" else "?"
     return "$this${separator}aws.nextToken=$encodedToken"
 }
+
+/**
+ * Whether this `aws.nextToken` can be sent with [withNextToken], i.e. it contains no malformed percent-encoding.
+ */
+internal fun String.isUsableAsNextToken(): Boolean = try {
+    decodeNextToken(this)
+    true
+} catch (e: IllegalArgumentException) {
+    false
+}
+
+private fun decodeNextToken(nextToken: String): String =
+    // URLDecoder turns `+` into a space, but in a base64 token it is a literal plus.
+    URLDecoder.decode(nextToken.replace("+", "%2B"), "UTF-8")
