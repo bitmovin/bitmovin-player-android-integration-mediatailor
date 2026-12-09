@@ -7,9 +7,6 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlin.time.Duration
 import kotlin.time.DurationUnit
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 
 /**
  * Merges a partial (paged) tracking response into the already known avails.
@@ -44,19 +41,13 @@ private fun mergeAds(existing: List<Ad>, incoming: List<Ad>): List<Ad> {
         } else {
             incomingAd.copy(
                 trackingEvents = mergeTrackingEvents(existingAd.trackingEvents, incomingAd.trackingEvents),
-                adVerifications = if (incomingAd.adVerifications.isNullOrEmptyArray()) {
-                    existingAd.adVerifications
-                } else {
-                    incomingAd.adVerifications
-                },
+                // MediaTailor repeats a known ad with `"adVerifications": []`, which must not drop the known ones.
+                adVerifications = incomingAd.adVerifications?.takeIf { it.isNotEmpty() } ?: existingAd.adVerifications,
             )
         }
     }
     return merged.values.sortedBy { it.startTimeInSeconds }
 }
-
-private fun JsonElement?.isNullOrEmptyArray(): Boolean =
-    this == null || this is JsonNull || (this is JsonArray && isEmpty())
 
 private fun mergeTrackingEvents(existing: List<TrackingEvent>, incoming: List<TrackingEvent>): List<TrackingEvent> {
     val merged = LinkedHashMap<Triple<String, String, List<String>>, TrackingEvent>()

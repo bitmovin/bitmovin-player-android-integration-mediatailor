@@ -156,8 +156,8 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             load()
             poll()
 
-            expectThat(session.adBreaks.value.single().ads.single().adVerificationsJson)
-                .isEqualTo("""[{"vendor":"v"}]""")
+            expectThat(session.adBreaks.value.single().ads.single().adVerifications.map { it.vendor })
+                .isEqualTo(listOf("v"))
         }
 
         it("falls back to a full request after a failed request with token") {
