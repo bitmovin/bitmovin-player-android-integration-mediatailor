@@ -1,5 +1,6 @@
 package com.bitmovin.player.integration.mediatailor
 
+import com.bitmovin.player.integration.mediatailor.api.LinearAssetTypeConfig
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorAssetType
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorEvent
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorSessionConfig
@@ -7,6 +8,7 @@ import com.bitmovin.player.integration.mediatailor.api.MediaTailorSessionManager
 import com.bitmovin.player.integration.mediatailor.api.SessionInitializationResult
 import com.bitmovin.player.integration.mediatailor.api.SessionInitializationResult.Success
 import com.bitmovin.player.integration.mediatailor.api.TrackingEvent
+import com.bitmovin.player.integration.mediatailor.eventEmitter.DefaultEventEmitter
 import com.bitmovin.player.integration.mediatailor.eventEmitter.InternalEventEmitter
 import com.bitmovin.player.integration.mediatailor.util.DependencyFactory
 import io.kotest.core.spec.style.DescribeSpec
@@ -16,13 +18,21 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import strikt.api.expectThat
 import strikt.assertions.isA
 import strikt.assertions.isFalse
@@ -100,6 +110,72 @@ class MediaTailorSessionManagerSpec : DescribeSpec({
                     dependencyFactory.createAdPlaybackEventEmitter(any(), any())
                     dependencyFactory.createMediaTailorSessionEventEmitter(any(), any())
                     dependencyFactory.createAdBeaconing(any(), any(), any(), any(), any())
+                }
+            }
+
+            describe("unbounded paging warning") {
+                suspend fun initializeLinear(config: LinearAssetTypeConfig) {
+                    mediaTailorSessionManager.initializeSession(
+                        sessionConfig = MediaTailorSessionConfig(
+                            sessionInitUrl = "https://example.com/session-init",
+                            assetType = MediaTailorAssetType.Linear(config),
+                        ),
+                    )
+                }
+
+                it("emits a warning when pagination is enabled without a retention") {
+                    initializeLinear(LinearAssetTypeConfig(trackingRequestPaginationEnabled = true))
+
+                    coVerify(exactly = 1) { eventEmitter.emit(ofType<MediaTailorEvent.Warning>()) }
+                }
+
+                it("emits no warning when pagination is enabled with a retention") {
+                    initializeLinear(
+                        LinearAssetTypeConfig(
+                            trackingRequestPaginationEnabled = true,
+                            trackingRetention = 1.hours,
+                        ),
+                    )
+
+                    coVerify(exactly = 0) { eventEmitter.emit(ofType<MediaTailorEvent.Warning>()) }
+                }
+
+                it("emits no warning when pagination is disabled") {
+                    initializeLinear(LinearAssetTypeConfig())
+
+                    coVerify(exactly = 0) { eventEmitter.emit(ofType<MediaTailorEvent.Warning>()) }
+                }
+
+                it("emits the warning when initializeSession is called from inside an events collector") {
+                    every { dependencyFactory.createEventEmitter() } returns DefaultEventEmitter()
+                    val manager = InternalMediaTailorSessionManager(mockk(relaxed = true), dependencyFactory)
+                    var initResult: SessionInitializationResult? = null
+
+                    val warning = withTimeout(5.seconds) {
+                        val firstWarning = async(start = CoroutineStart.UNDISPATCHED) {
+                            manager.events
+                                .onEach { event ->
+                                    if (event is MediaTailorEvent.Error) {
+                                        initResult = manager.initializeSession(
+                                            MediaTailorSessionConfig(
+                                                sessionInitUrl = "https://example.com/session-init",
+                                                assetType = MediaTailorAssetType.Linear(
+                                                    LinearAssetTypeConfig(trackingRequestPaginationEnabled = true),
+                                                ),
+                                            ),
+                                        )
+                                    }
+                                }
+                                .filterIsInstance<MediaTailorEvent.Warning>()
+                                .first()
+                        }
+                        // Emits an Error event, which makes the collector call initializeSession
+                        manager.sendTrackingEvent(TrackingEvent.ClickTracking)
+                        firstWarning.await()
+                    }
+
+                    expectThat(initResult).isA<Success>()
+                    expectThat(warning).isA<MediaTailorEvent.Warning>()
                 }
             }
         }

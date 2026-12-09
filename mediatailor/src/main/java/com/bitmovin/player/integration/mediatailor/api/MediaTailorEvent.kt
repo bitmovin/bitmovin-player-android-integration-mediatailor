@@ -84,6 +84,20 @@ public sealed class MediaTailorEvent(
     ) : MediaTailorEvent()
 
     /**
+     * Emitted for warnings provided by [MediaTailorSessionManager], e.g. a configuration that works but is likely
+     * not intended.
+     * Warnings about the session configuration are emitted right after a successful
+     * [MediaTailorSessionManager.initializeSession], so [MediaTailorSessionManager.events] should be collected before
+     * calling it to reliably receive them.
+     */
+    public class Warning(
+        /**
+         * A message describing the warning.
+         */
+        public val message: String,
+    ) : MediaTailorEvent()
+
+    /**
      * Emitted for error information provided by [MediaTailorSessionManager].
      */
     public class Error(

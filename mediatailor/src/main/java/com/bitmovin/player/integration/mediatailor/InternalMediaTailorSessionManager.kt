@@ -1,6 +1,7 @@
 package com.bitmovin.player.integration.mediatailor
 
 import com.bitmovin.player.api.Player
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorAssetType
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorEvent
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorSessionConfig
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorSessionManager
@@ -69,10 +70,27 @@ internal class InternalMediaTailorSessionManager(
                     sessionConfig,
                 )
                 this@InternalMediaTailorSessionManager.session = session
+                maybeWarnAboutUnboundedPaging(sessionConfig)
             }
 
             sessionInitResult
         }
+
+    private fun maybeWarnAboutUnboundedPaging(sessionConfig: MediaTailorSessionConfig) {
+        val config = (sessionConfig.assetType as? MediaTailorAssetType.Linear)?.config ?: return
+        if (!config.trackingRequestPaginationEnabled) return
+        if (config.trackingRetention != null) return
+
+        sessionManagerScope.launch {
+            eventEmitter.emit(
+                MediaTailorEvent.Warning(
+                    "Tracking request pagination is enabled without a trackingRetention. Known ad breaks are never " +
+                        "removed and grow for the whole session. Set LinearAssetTypeConfig.trackingRetention to " +
+                        "bound them.",
+                ),
+            )
+        }
+    }
 
     override fun sendTrackingEvent(event: TrackingEvent) {
         val adBeaconing = adBeaconing
