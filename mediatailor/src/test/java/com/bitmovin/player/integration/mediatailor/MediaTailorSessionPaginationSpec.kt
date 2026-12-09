@@ -11,6 +11,8 @@ import com.bitmovin.player.integration.mediatailor.util.eventFlow
 import io.kotest.core.spec.style.DescribeSpec
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.verify
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,8 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
     lateinit var loadedFlow: MutableSharedFlow<SourceEvent.Loaded>
     lateinit var unloadedFlow: MutableSharedFlow<SourceEvent.Unloaded>
 
+    lateinit var adsMapper: AdsMapper
+
     suspend fun setUp(config: LinearAssetTypeConfig) {
         httpClient = FakeHttpClient()
         loadedFlow = MutableSharedFlow()
@@ -58,7 +62,8 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         every { player.eventFlow<SourceEvent.Loaded>() } returns loadedFlow
         every { player.eventFlow<SourceEvent.Unloaded>() } returns unloadedFlow
         every { player.isPlaying } returns true
-        session = DefaultMediaTailorSession(player, httpClient, DefaultAdsMapper())
+        adsMapper = spyk(DefaultAdsMapper())
+        session = DefaultMediaTailorSession(player, httpClient, adsMapper)
         session.initialize(
             MediaTailorSessionConfig(
                 sessionInitUrl = "https://example.com/session-init",
@@ -265,6 +270,24 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
                 TRACKING_URL,
             )
             expectThat(adIds()).isEqualTo(listOf(listOf("b1")))
+        }
+
+        it("does not re-map the ad breaks when a response with token contains nothing new") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(nextToken = "t2"))
+            httpClient.responses.add(ok(nextToken = "t3"))
+
+            load()
+            poll()
+            poll()
+
+            verify(exactly = 1) { adsMapper.mapAdBreaks(any()) }
+            expectThat(httpClient.getRequests).containsExactly(
+                TRACKING_URL,
+                "$TRACKING_URL?aws.nextToken=t1",
+                "$TRACKING_URL?aws.nextToken=t2",
+            )
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
         }
 
         it("does not store a malformed token and sends a full request on the next poll") {

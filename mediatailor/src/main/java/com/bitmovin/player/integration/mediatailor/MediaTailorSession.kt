@@ -157,11 +157,14 @@ internal class DefaultMediaTailorSession(
             }
             throw e
         }
+        // A token that cannot be sent is not stored, so the next poll is a full request instead of no request.
+        nextToken = response.nextToken?.takeIf { it.isNotBlank() && it.isUsableAsNextToken() }
+        // Most responses with token contain nothing new: then the known avails are unchanged and need no re-mapping.
+        if (requestToken != null && response.avails.isEmpty()) return
+
         val retention = (sessionConfig?.assetType as? MediaTailorAssetType.Linear)?.config?.trackingRetention
         pagedAvails = (if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails))
             .dropOlderThan(retention)
-        // A token that cannot be sent is not stored, so the next poll is a full request instead of no request.
-        nextToken = response.nextToken?.takeIf { it.isNotBlank() && it.isUsableAsNextToken() }
         _adBreaks.update { adsMapper.mapAdBreaks(pagedAvails) }
     }
 
