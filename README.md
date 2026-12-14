@@ -33,6 +33,29 @@ Automatically tracked events:
 It's also possible to manually send tracking events using [MediaTailorSessionManager.sendTrackingEvent](https://github.com/bitmovin/bitmovin-player-android-integration-mediatailor/blob/main/mediatailor/src/main/java/com/bitmovin/player/integration/mediatailor/api/MediaTailorSessionManager.kt)
 Check out [TrackingEvent](https://github.com/bitmovin/bitmovin-player-android-integration-mediatailor/blob/main/mediatailor/src/main/java/com/bitmovin/player/integration/mediatailor/api/TrackingEvent.kt) to see which events are supported.
 
+### Tracking pagination (linear assets)
+For linear assets, the tracking data can be requested with MediaTailor's [GetTracking paging](https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#gettracking) (`aws.nextToken`). Each poll then only returns the ad beacons that are new since the previous one, which greatly reduces the transferred data. It is disabled by default.
+
+Paged responses don't report ad breaks that left MediaTailor's window, so the integration removes known ad breaks that ended before the player's time shift (DVR) window. While time shifting is not possible (`Player.maxTimeShift` is `0`), only ad breaks that ended more than the source's `minTimeShiftBufferDepth` before the current position are removed.
+```kotlin
+MediaTailorAssetType.Linear(
+    LinearAssetTypeConfig(
+        trackingRequestPaginationEnabled = true,
+    ),
+)
+```
+
+### Ad verifications (Open Measurement)
+`MediaTailorLinearAd.adVerifications` contains the [ad verifications](https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side-ad-tracking-integrations.html#ad-reporting-client-side-ad-tracking-integrations-open-measurement-sdk) of an ad, as MediaTailor returns them, e.g. for an Open Measurement SDK integration. The integration does not run verification scripts and does not send `verificationNotExecuted` tracking events, this is up to the app.
+```kotlin
+mediaTailorSessionManager.events.filterIsInstance<MediaTailorEvent.AdStarted>().collect { event ->
+    event.ad.adVerifications.forEach { verification ->
+        val scriptUrl = verification.javaScriptResources.firstOrNull { it.apiFramework == "omid" }?.uri
+        // Pass verification.vendor, scriptUrl and verification.verificationParameters to the OM SDK
+    }
+}
+```
+
 ## Limitations
 - No support for companion ads
 - No support for the Bitmovin player playlist feature
@@ -92,6 +115,7 @@ mediaTailorSessionManager.destroy()
 ### Event system
 `MediaTailorSessionManager` provides an event system based on [Kotlin's Flow](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-flow/) to subscribe to session events.
 Check out [MediaTailorEvent](https://github.com/bitmovin/bitmovin-player-android-integration-mediatailor/blob/main/mediatailor/src/main/java/com/bitmovin/player/integration/mediatailor/api/MediaTailorEvent.kt) to see all available events.
+Besides `Info` and `Error`, a `Warning` is emitted e.g. when `adVerifications` of an ad could not be decoded.
 
 For example, to log all `MediaTailorEvent.Info` events:
 ```kotlin
