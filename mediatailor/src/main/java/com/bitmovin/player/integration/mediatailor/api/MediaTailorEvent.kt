@@ -84,6 +84,17 @@ public sealed class MediaTailorEvent(
     ) : MediaTailorEvent()
 
     /**
+     * Emitted for warnings provided by [MediaTailorSessionManager], e.g. when `adVerifications` of an ad could not
+     * be decoded (see [MediaTailorLinearAd.undecodableAdVerificationsJson]).
+     */
+    public class Warning(
+        /**
+         * A message describing the warning.
+         */
+        public val message: String,
+    ) : MediaTailorEvent()
+
+    /**
      * Emitted for error information provided by [MediaTailorSessionManager].
      */
     public class Error(

@@ -10,7 +10,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 - `LinearAssetTypeConfig.trackingRequestPaginationEnabled` to page the tracking requests of linear assets with MediaTailor's `aws.nextToken`. Paged responses are merged into the known ad breaks. Disabled by default.
 - `LinearAssetTypeConfig.trackingRetention` to bound the known ad breaks of a paged linear session: ad breaks that ended more than this duration before the newest known ad break are dropped. Should work for HLS and DASH, but it has only been tested on an HLS stream. Disabled by default.
-- `MediaTailorLinearAd.adVerificationsJson` exposing the raw `adVerifications` of a linear ad as a JSON string
+- `MediaTailorLinearAd.adVerifications` exposing the `adVerifications` of a linear ad as `MediaTailorAdVerification`s, e.g. for an Open Measurement SDK integration. An entry that cannot be decoded is kept as JSON text in `MediaTailorLinearAd.undecodableAdVerificationsJson`, and a `MediaTailorEvent.Warning` is emitted once per such ad
+- `MediaTailorEvent.Warning`, emitted e.g. when `adVerifications` of an ad could not be decoded
+
+### Changed
+- `MediaTailorEvent` has the new subclass `Warning`. This is not source-compatible for an exhaustive `when` over `MediaTailorEvent` without an `else` branch: it needs a branch for `Warning`
 
 ## [0.1.3] - 2025-12-17
 

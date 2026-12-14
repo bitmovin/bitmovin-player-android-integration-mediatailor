@@ -1,6 +1,11 @@
 package com.bitmovin.player.integration.mediatailor
 
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorAdBreak
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorAdVerification
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorLinearAd
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorVerificationExecutableResource
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorVerificationJavaScriptResource
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorVerificationTrackingEvent
 import com.bitmovin.player.integration.mediatailor.model.Ad
 import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
@@ -9,8 +14,8 @@ import kotlinx.serialization.json.Json
 import strikt.api.expectThat
 import strikt.assertions.first
 import strikt.assertions.hasSize
+import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
-import strikt.assertions.isNull
 
 class AdsMapperSpec : DescribeSpec({
     val adsMapper = DefaultAdsMapper()
@@ -139,7 +144,7 @@ class AdsMapperSpec : DescribeSpec({
     }
 
     describe("adVerifications") {
-        fun mapAd(adVerificationsEntry: String): String? {
+        fun mapLinearAd(adVerificationsEntry: String): MediaTailorLinearAd {
             val adJson = """
                 {
                     "adId": "ad1",
@@ -160,25 +165,119 @@ class AdsMapperSpec : DescribeSpec({
                 startTime = "PT10S",
                 adMarkerDuration = "PT20S",
             )
-            return adsMapper.mapAdBreaks(listOf(avail)).first().ads.first().adVerificationsJson
+            return adsMapper.mapAdBreaks(listOf(avail)).first().ads.first()
         }
 
-        it("maps adVerifications to compact JSON") {
-            val json = mapAd(""", "adVerifications": [ { "vendor": "v", "verificationParameters": "p" } ]""")
+        fun mapAd(adVerificationsEntry: String): List<MediaTailorAdVerification> = mapLinearAd(adVerificationsEntry).adVerifications
 
-            expectThat(json) isEqualTo """[{"vendor":"v","verificationParameters":"p"}]"""
+        it("maps the adVerifications of the AWS documentation example") {
+            // https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side-ad-tracking-integrations.html
+            val result = mapAd(
+                """, "adVerifications": [{
+                    "executableResource": [],
+                    "javaScriptResource": [{
+                        "apiFramework": "omid",
+                        "browserOptional": "true",
+                        "uri": "https://verification.com/omid_verification.js"
+                    }],
+                    "trackingEvents": [{
+                        "event": "verificationNotExecuted",
+                        "uri": "https://verification.com/trackingurl"
+                    }],
+                    "vendor": "company.com-omid",
+                    "verificationParameters": "verification params key value pairs"
+                }]""",
+            )
+
+            expectThat(result).isEqualTo(
+                listOf(
+                    MediaTailorAdVerification(
+                        vendor = "company.com-omid",
+                        javaScriptResources = listOf(
+                            MediaTailorVerificationJavaScriptResource(
+                                apiFramework = "omid",
+                                browserOptional = "true",
+                                uri = "https://verification.com/omid_verification.js",
+                            ),
+                        ),
+                        executableResources = emptyList(),
+                        trackingEvents = listOf(
+                            MediaTailorVerificationTrackingEvent(
+                                event = "verificationNotExecuted",
+                                uri = "https://verification.com/trackingurl",
+                            ),
+                        ),
+                        verificationParameters = "verification params key value pairs",
+                    ),
+                ),
+            )
         }
 
-        it("maps missing adVerifications to null") {
-            expectThat(mapAd("")).isNull()
+        it("maps an executableResource") {
+            val result = mapAd(
+                """, "adVerifications": [{"executableResource": [
+                    {"apiFramework": "f", "type": "t", "uri": "u", "language": "l"}
+                ]}]""",
+            )
+
+            expectThat(result.single().executableResources).isEqualTo(
+                listOf(MediaTailorVerificationExecutableResource(apiFramework = "f", type = "t", uri = "u", language = "l")),
+            )
         }
 
-        it("maps null adVerifications to null") {
-            expectThat(mapAd(""", "adVerifications": null""")).isNull()
+        it("maps missing fields to null or empty lists") {
+            expectThat(mapAd(""", "adVerifications": [{}]""")).isEqualTo(
+                listOf(
+                    MediaTailorAdVerification(
+                        vendor = null,
+                        javaScriptResources = emptyList(),
+                        executableResources = emptyList(),
+                        trackingEvents = emptyList(),
+                        verificationParameters = null,
+                    ),
+                ),
+            )
         }
 
-        it("maps empty adVerifications to empty JSON array") {
-            expectThat(mapAd(""", "adVerifications": []""")) isEqualTo "[]"
+        it("maps nested null lists to empty lists") {
+            val result = mapAd(""", "adVerifications": [{"vendor": "v", "javaScriptResource": null}]""")
+
+            expectThat(result.single().javaScriptResources).isEmpty()
+        }
+
+        it("maps missing, null or empty adVerifications to an empty list") {
+            listOf("", """, "adVerifications": null""", """, "adVerifications": []""").forEach { entry ->
+                val ad = mapLinearAd(entry)
+
+                expectThat(ad.adVerifications).isEmpty()
+                expectThat(ad.undecodableAdVerificationsJson).isEmpty()
+            }
+        }
+
+        it("keeps a non-array adVerifications value as undecodable JSON") {
+            val ad = mapLinearAd(""", "adVerifications": {"vendor": "v"}""")
+
+            expectThat(ad.adVerifications).isEmpty()
+            expectThat(ad.undecodableAdVerificationsJson).isEqualTo(listOf("""{"vendor":"v"}"""))
+        }
+
+        it("keeps an entry that cannot be decoded as JSON and decodes the others") {
+            val ad = mapLinearAd(""", "adVerifications": [{"vendor": {"not": "a string"}}, {"vendor": "v"}]""")
+
+            expectThat(ad.adVerifications.map { it.vendor }).isEqualTo(listOf("v"))
+            expectThat(ad.undecodableAdVerificationsJson).isEqualTo(listOf("""{"vendor":{"not":"a string"}}"""))
+        }
+
+        it("accepts a boolean browserOptional, as VAST defines it") {
+            val result = mapAd(""", "adVerifications": [{"javaScriptResource": [{"browserOptional": true}]}]""")
+
+            expectThat(result.single().javaScriptResources.single().browserOptional).isEqualTo("true")
+        }
+
+        it("keeps verificationParameters that are not a string as JSON text") {
+            val result = mapAd(""", "adVerifications": [{"verificationParameters": {"key": "value"}}]""")
+
+            expectThat(result.single().verificationParameters).isEqualTo("""{"key":"value"}""")
         }
     }
 })

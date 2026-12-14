@@ -2,6 +2,7 @@ package com.bitmovin.player.integration.mediatailor
 
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorAdBreak
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorEvent
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorLinearAd
 import io.kotest.core.spec.style.DescribeSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,6 +12,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import strikt.api.expectThat
+import strikt.assertions.contains
 import strikt.assertions.containsSequence
 import strikt.assertions.isA
 import strikt.assertions.isEmpty
@@ -107,6 +109,42 @@ class MediaTailorSessionEventEmitterSpec : DescribeSpec({
                         get { adBreaks }.containsSequence(adBreak1, adBreak2)
                     }
             }
+        }
+    }
+
+    describe("when an ad has undecodable ad verifications") {
+        fun adBreak(vararg ads: MediaTailorLinearAd) = MediaTailorAdBreak(
+            id = "adBreak1",
+            ads = ads.toList(),
+            scheduleTime = 0.0,
+            duration = 10.0,
+            formattedDuration = "10",
+            adMarkerDuration = "10",
+        )
+
+        fun ad(id: String, undecodable: List<String> = emptyList()) = MediaTailorLinearAd(
+            id = id,
+            scheduleTime = 0.0,
+            duration = 10.0,
+            formattedDuration = "10",
+            trackingEvents = emptyList(),
+            undecodableAdVerificationsJson = undecodable,
+        )
+
+        it("emits a warning once per ad, also across updates") {
+            adBreaksFlow.update { listOf(adBreak(ad("a1", undecodable = listOf("{}")), ad("a2"))) }
+            adBreaksFlow.update { listOf(adBreak(ad("a1", undecodable = listOf("{}")), ad("a3"))) }
+
+            expectThat(testEventEmitter.emittedEvents.filterIsInstance<MediaTailorEvent.Warning>())
+                .single()
+                .get { message }
+                .contains("a1")
+        }
+
+        it("emits no warning when all ad verifications could be decoded") {
+            adBreaksFlow.update { listOf(adBreak(ad("a1"), ad("a2"))) }
+
+            expectThat(testEventEmitter.emittedEvents.filterIsInstance<MediaTailorEvent.Warning>()).isEmpty()
         }
     }
 })
