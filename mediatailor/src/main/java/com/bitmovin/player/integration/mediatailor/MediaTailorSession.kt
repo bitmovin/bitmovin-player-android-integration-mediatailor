@@ -12,6 +12,7 @@ import com.bitmovin.player.integration.mediatailor.model.MediaTailorTrackingResp
 import com.bitmovin.player.integration.mediatailor.network.HttpClient
 import com.bitmovin.player.integration.mediatailor.network.isSuccess
 import com.bitmovin.player.integration.mediatailor.util.Disposable
+import com.bitmovin.player.integration.mediatailor.util.dvrPruningCutoff
 import com.bitmovin.player.integration.mediatailor.util.eventFlow
 import com.bitmovin.player.integration.mediatailor.util.runCatchingCooperative
 import java.net.URI
@@ -153,9 +154,8 @@ internal class DefaultMediaTailorSession(
             }
             throw e
         }
-        val retention = (sessionConfig?.assetType as? MediaTailorAssetType.Linear)?.config?.trackingRetention
         pagedAvails = (if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails))
-            .dropOlderThan(retention)
+            .dropEndedBefore(player.dvrPruningCutoff())
         nextToken = response.nextToken?.takeIf { it.isNotBlank() }
         _adBreaks.update { adsMapper.mapAdBreaks(pagedAvails) }
     }

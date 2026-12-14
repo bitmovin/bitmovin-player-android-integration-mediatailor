@@ -1,20 +1,23 @@
 package com.bitmovin.player.integration.mediatailor
 
+import com.bitmovin.player.api.Player
 import com.bitmovin.player.integration.mediatailor.model.Ad
 import com.bitmovin.player.integration.mediatailor.model.AdVerification
 import com.bitmovin.player.integration.mediatailor.model.AdVerifications
 import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import com.bitmovin.player.integration.mediatailor.model.VerificationJavaScriptResource
+import com.bitmovin.player.integration.mediatailor.util.dvrPruningCutoff
 import io.kotest.core.spec.style.DescribeSpec
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
+import io.mockk.every
+import io.mockk.mockk
 import strikt.api.expectThat
 import strikt.assertions.containsExactly
 import strikt.assertions.containsExactlyInAnyOrder
 import strikt.assertions.hasSize
 import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
+import strikt.assertions.isNull
 
 class TrackingResponseMergerSpec : DescribeSpec({
     describe("mergeAvails") {
@@ -175,44 +178,75 @@ class TrackingResponseMergerSpec : DescribeSpec({
         }
     }
 
-    describe("dropOlderThan") {
+    describe("dropEndedBefore") {
         // ends at 40, 60 and 80
         val avails = listOf(avail("386", 10.0), avail("392", 30.0), avail("398", 50.0))
 
-        fun ids(retention: Duration?) = avails.dropOlderThan(retention).map { it.availId }
+        fun ids(cutoff: Double?) = avails.dropEndedBefore(cutoff).map { it.availId }
 
-        it("keeps everything without a retention") {
+        it("keeps everything without a cutoff") {
             expectThat(ids(null)).containsExactly("386", "392", "398")
         }
 
-        it("keeps everything that is within the retention") {
-            expectThat(ids(100.seconds)).containsExactly("386", "392", "398")
-        }
-
         it("keeps an avail that ends exactly at the cutoff") {
-            expectThat(ids(40.seconds)).containsExactly("386", "392", "398")
+            expectThat(ids(40.0)).containsExactly("386", "392", "398")
         }
 
         it("drops avails that ended before the cutoff") {
-            expectThat(ids(30.seconds)).containsExactly("392", "398")
+            expectThat(ids(50.0)).containsExactly("392", "398")
         }
 
-        it("always keeps the newest avail") {
-            expectThat(ids(Duration.ZERO)).containsExactly("398")
-        }
-
-        it("keeps a single avail") {
-            expectThat(listOf(avail("386", 10.0)).dropOlderThan(Duration.ZERO).map { it.availId })
-                .containsExactly("386")
-        }
-
-        it("handles an empty list") {
-            expectThat(emptyList<Avail>().dropOlderThan(10.seconds)).isEmpty()
+        it("drops everything that ended before the cutoff") {
+            expectThat(ids(100.0)).isEmpty()
         }
 
         it("does not depend on the avail ids, so DASH style ids are pruned too") {
             val dash = listOf(avail("PT10S_1", 10.0), avail("PT30S_1", 30.0), avail("PT50S_1", 50.0))
-            expectThat(dash.dropOlderThan(30.seconds).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
+            expectThat(dash.dropEndedBefore(50.0).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
+        }
+    }
+
+    describe("Player.dvrPruningCutoff") {
+        fun cutoff(isLive: Boolean = true, currentTime: Double = 1000.0, timeShift: Double = 0.0, maxTimeShift: Double = 0.0, minTimeShiftBufferDepth: Double = -40.0): Double? {
+            val player = mockk<Player>(relaxed = true)
+            every { player.isLive } returns isLive
+            every { player.currentTime } returns currentTime
+            every { player.timeShift } returns timeShift
+            every { player.maxTimeShift } returns maxTimeShift
+            every { player.source?.config?.liveConfig?.minTimeShiftBufferDepth } returns minTimeShiftBufferDepth
+            return player.dvrPruningCutoff()
+        }
+
+        it("is null when the source is not live, e.g. while the live window is not known yet") {
+            expectThat(cutoff(isLive = false, maxTimeShift = -120.0)).isNull()
+        }
+
+        it("is the start of the time shift window when time shifting is possible") {
+            // live edge 1000, window 120 s
+            expectThat(cutoff(maxTimeShift = -120.0)).isEqualTo(880.0)
+        }
+
+        it("uses the live edge, not the current position, when the player is time shifted") {
+            // current position 950 is 50 s behind the live edge 1000
+            expectThat(cutoff(currentTime = 950.0, timeShift = -50.0, maxTimeShift = -120.0))
+                .isEqualTo(880.0)
+        }
+
+        it("is the current position minus the min time shift buffer depth when time shifting is not possible") {
+            expectThat(cutoff(maxTimeShift = 0.0, minTimeShiftBufferDepth = -40.0)).isEqualTo(960.0)
+        }
+
+        it("uses a custom min time shift buffer depth") {
+            expectThat(cutoff(maxTimeShift = 0.0, minTimeShiftBufferDepth = -600.0)).isEqualTo(400.0)
+        }
+
+        it("keeps every ad break of a growing live window that is still too short for time shifting") {
+            // The stream started at 1000 and is 30 s old, so every avail ended at or after 1000
+            val avails = listOf(avail("1", 1000.0, duration = 10.0), avail("2", 1015.0, duration = 10.0))
+
+            val result = avails.dropEndedBefore(cutoff(currentTime = 1030.0, maxTimeShift = 0.0))
+
+            expectThat(result.map { it.availId }).containsExactly("1", "2")
         }
     }
 

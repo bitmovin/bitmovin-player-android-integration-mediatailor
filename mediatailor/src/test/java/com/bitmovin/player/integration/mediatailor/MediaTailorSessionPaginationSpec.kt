@@ -49,6 +49,12 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
     lateinit var loadedFlow: MutableSharedFlow<SourceEvent.Loaded>
     lateinit var unloadedFlow: MutableSharedFlow<SourceEvent.Unloaded>
 
+    var isLive = false
+    var currentTime = 0.0
+    var timeShift = 0.0
+    var maxTimeShift = 0.0
+    var minTimeShiftBufferDepth = -40.0
+
     suspend fun setUp(config: LinearAssetTypeConfig) {
         httpClient = FakeHttpClient()
         loadedFlow = MutableSharedFlow()
@@ -57,6 +63,16 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         every { player.eventFlow<SourceEvent.Loaded>() } returns loadedFlow
         every { player.eventFlow<SourceEvent.Unloaded>() } returns unloadedFlow
         every { player.isPlaying } returns true
+        isLive = false
+        currentTime = 0.0
+        timeShift = 0.0
+        maxTimeShift = 0.0
+        minTimeShiftBufferDepth = -40.0
+        every { player.isLive } answers { isLive }
+        every { player.currentTime } answers { currentTime }
+        every { player.timeShift } answers { timeShift }
+        every { player.maxTimeShift } answers { maxTimeShift }
+        every { player.source?.config?.liveConfig?.minTimeShiftBufferDepth } answers { minTimeShiftBufferDepth }
         session = DefaultMediaTailorSession(player, httpClient, DefaultAdsMapper())
         session.initialize(
             MediaTailorSessionConfig(
@@ -313,33 +329,91 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         }
     }
 
-    describe("a linear session with pagination enabled and a retention") {
+    describe("a live linear session with pagination enabled") {
+        // the avails end at 40, 60 and 80
         beforeEach {
             setUp(
                 LinearAssetTypeConfig(
                     trackingRequestPollFrequency = pollFrequency,
                     trackingRequestPaginationEnabled = true,
-                    trackingRetention = 20.seconds,
                 ),
             )
-        }
-
-        it("drops ad breaks that ended before the retention") {
-            // the avails end at 40, 60 and 80
+            isLive = true
             httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
             httpClient.responses.add(ok(avail("2", 30.0, "b1"), nextToken = "t2"))
             httpClient.responses.add(ok(avail("3", 50.0, "c1"), nextToken = "t3"))
-            httpClient.responses.add(ok(nextToken = "t4"))
+        }
 
+        it("drops ad breaks that ended before the time shift window") {
+            maxTimeShift = -30.0
+            currentTime = 50.0
+            load()
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+
+            // cutoff: 80 - 30 = 50
+            currentTime = 80.0
+            poll()
+            expectThat(adIds()).isEqualTo(listOf(listOf("b1")))
+
+            // cutoff: 110 - 30 = 80
+            currentTime = 110.0
+            poll()
+            expectThat(adIds()).isEqualTo(listOf(listOf("c1")))
+        }
+
+        it("measures the time shift window from the live edge while time shifted") {
+            maxTimeShift = -30.0
+            currentTime = 50.0
+            load()
+
+            // 60 s behind the live edge at 170: cutoff 170 - 30 = 140
+            currentTime = 110.0
+            timeShift = -60.0
+            poll()
+
+            expectThat(adIds()).isEmpty()
+        }
+
+        it("keeps every ad break while the source is not live, e.g. while the live window is not known yet") {
+            isLive = false
+            currentTime = 1000.0
             load()
             poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1"), listOf("b1")))
-
             poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("b1"), listOf("c1")))
 
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1"), listOf("b1"), listOf("c1")))
+        }
+
+        it("keeps the ad breaks of a growing live window that is still too short for time shifting") {
+            // maxTimeShift is 0 while the window is shorter than the min time shift buffer depth (40 s):
+            // cutoff 75 - 40 = 35, so nothing has ended before it
+            currentTime = 75.0
+            load()
             poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("b1"), listOf("c1")))
+            poll()
+
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1"), listOf("b1"), listOf("c1")))
+        }
+
+        it("drops ad breaks that ended more than the min time shift buffer depth ago without time shifting") {
+            // cutoff: 110 - 40 = 70
+            currentTime = 110.0
+            load()
+            poll()
+            poll()
+
+            expectThat(adIds()).isEqualTo(listOf(listOf("c1")))
+        }
+
+        it("uses the min time shift buffer depth of the source") {
+            // cutoff: 110 - 100 = 10
+            minTimeShiftBufferDepth = -100.0
+            currentTime = 110.0
+            load()
+            poll()
+            poll()
+
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1"), listOf("b1"), listOf("c1")))
         }
     }
 

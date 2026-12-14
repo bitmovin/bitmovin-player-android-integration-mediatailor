@@ -70,26 +70,15 @@ public class LinearAssetTypeConfig(
      *   only returns the beacons that are new since the previous response. The partial responses are merged into the
      *   already known ad breaks. If a request that carries a token fails, the next request is sent without a token and
      *   replaces the known ad breaks.
+     *
+     *   Paged responses never report ad breaks that left MediaTailor's window, so the known ad breaks are pruned by the
+     *   player's DVR window instead: ad breaks that ended before the start of the time shift window are dropped. When
+     *   time shifting is not possible ([com.bitmovin.player.api.Player.maxTimeShift] is `0`), ad breaks that ended more
+     *   than the source's `minTimeShiftBufferDepth` before the current position are dropped, so that nothing is dropped
+     *   while a growing live window is still too short for time shifting.
      * - When set to `false`, every request returns (and replaces) all ad breaks.
      *
-     * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#ad-reporting-client-side-paging
+     * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#gettracking
      */
     public val trackingRequestPaginationEnabled: Boolean = false,
-    /**
-     * Only used when [trackingRequestPaginationEnabled] is `true`. Merging paged responses only adds ad breaks, so on a
-     * long stream the known ad breaks grow without bound. When set, ad breaks that ended more than this duration
-     * before the end of the newest known ad break are dropped. The newest ad break is always kept.
-     * - Keep it above the longest time an ad break can still be relevant to playback (for example the live DVR depth),
-     *   otherwise an ad break that is still on screen is dropped.
-     * - When `null` (default), nothing is dropped.
-     *
-     * @throws IllegalArgumentException if negative.
-     */
-    public val trackingRetention: Duration? = null,
-) {
-    init {
-        require(trackingRetention == null || trackingRetention >= Duration.ZERO) {
-            "trackingRetention must not be negative, was $trackingRetention"
-        }
-    }
-}
+)

@@ -5,8 +5,6 @@ import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import java.net.URLDecoder
 import java.net.URLEncoder
-import kotlin.time.Duration
-import kotlin.time.DurationUnit
 
 /**
  * Merges a partial (paged) tracking response into the already known avails.
@@ -56,17 +54,13 @@ private fun mergeTrackingEvents(existing: List<TrackingEvent>, incoming: List<Tr
 }
 
 /**
- * Drops avails that ended more than [retention] before the end of the newest known avail.
+ * Drops avails that ended before [cutoff], a playback time of the player. Without a [cutoff] nothing is dropped.
  *
  * Merging paged responses only ever adds avails, so on a long linear stream the known avails would grow without
- * bound. This bounds them by time. It only uses `startTimeInSeconds` and `durationInSeconds`, which are on the same
- * timeline for every avail of a session and are present for HLS and DASH alike, so it does not depend on the avail ids.
- * The newest avail is always kept. Without a [retention] nothing is dropped.
+ * bound. Avail times are compared with the player's playback time, as the ad playback tracking does.
  */
-internal fun List<Avail>.dropOlderThan(retention: Duration?): List<Avail> {
-    if (retention == null) return this
-    val newestEnd = maxOfOrNull { it.endInSeconds() } ?: return this
-    val cutoff = newestEnd - retention.toDouble(DurationUnit.SECONDS)
+internal fun List<Avail>.dropEndedBefore(cutoff: Double?): List<Avail> {
+    if (cutoff == null) return this
     return filter { it.endInSeconds() >= cutoff }
 }
 
