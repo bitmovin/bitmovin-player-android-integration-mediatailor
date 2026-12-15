@@ -13,6 +13,7 @@ import io.mockk.every
 import io.mockk.mockk
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -38,9 +39,21 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         val getRequests = mutableListOf<String>()
         val responses = ArrayDeque<HttpRequestResult>()
 
+        /** Set when a request found no queued response. The session swallows the error, so `afterEach` checks it. */
+        var ranOutOfResponses = false
+
+        /** When set, a response is only returned once this completes, to simulate a request that is in flight. */
+        var gate: CompletableDeferred<Unit>? = null
+
         override suspend fun get(url: String): HttpRequestResult {
             getRequests.add(url)
-            return responses.removeFirst()
+            val response = responses.removeFirstOrNull()
+                ?: run {
+                    ranOutOfResponses = true
+                    error("No response queued for $url")
+                }
+            gate?.await()
+            return response
         }
 
         override suspend fun post(url: String, body: Map<String, Any>): HttpRequestResult = HttpRequestResult.Success(
@@ -53,6 +66,7 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
     lateinit var loadedFlow: MutableSharedFlow<SourceEvent.Loaded>
     lateinit var unloadedFlow: MutableSharedFlow<SourceEvent.Unloaded>
 
+    var isPlaying = true
     var isLive = false
     var currentTime = 0.0
     var timeShift = 0.0
@@ -66,7 +80,8 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         val player = mockk<Player>(relaxed = true)
         every { player.eventFlow<SourceEvent.Loaded>() } returns loadedFlow
         every { player.eventFlow<SourceEvent.Unloaded>() } returns unloadedFlow
-        every { player.isPlaying } returns true
+        isPlaying = true
+        every { player.isPlaying } answers { isPlaying }
         isLive = false
         currentTime = 0.0
         timeShift = 0.0
@@ -108,6 +123,7 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
 
     afterEach {
         session.dispose()
+        check(!httpClient.ranOutOfResponses) { "A request found no queued response, add one to the test" }
     }
 
     describe("a linear session with pagination enabled") {
@@ -361,6 +377,60 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             load()
 
             expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
+        }
+
+        it("sends no requests while paused and sends the kept token after resuming") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(nextToken = "t2"))
+
+            load()
+            isPlaying = false
+            poll()
+            poll()
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL)
+
+            isPlaying = true
+            poll()
+
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, "$TRACKING_URL?aws.nextToken=t1")
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+        }
+
+        it("ignores a response that arrives after the source was unloaded") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(avail("2", 50.0, "b1"), nextToken = "late"))
+            httpClient.responses.add(ok(avail("3", 90.0, "c1"), nextToken = "t2"))
+
+            load()
+            val gate = CompletableDeferred<Unit>()
+            httpClient.gate = gate
+            poll() // the request with t1 is in flight
+            unloadedFlow.emit(SourceEvent.Unloaded())
+            gate.complete(Unit)
+            httpClient.gate = null
+            load()
+
+            // The late response neither added b1 nor stored its token: the next load sends a full request
+            expectThat(httpClient.getRequests).containsExactly(
+                TRACKING_URL,
+                "$TRACKING_URL?aws.nextToken=t1",
+                TRACKING_URL,
+            )
+            expectThat(adIds()).isEqualTo(listOf(listOf("c1")))
+        }
+
+        it("ignores a response that arrives after the session was disposed") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(avail("2", 50.0, "b1"), nextToken = "late"))
+
+            load()
+            val gate = CompletableDeferred<Unit>()
+            httpClient.gate = gate
+            poll() // the request with t1 is in flight
+            session.dispose()
+            gate.complete(Unit)
+
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
         }
 
         it("sends a full request after a source was loaded without an unload in between") {
