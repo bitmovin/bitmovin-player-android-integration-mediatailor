@@ -116,17 +116,19 @@ internal class DefaultMediaTailorSession(
             return@withContext SessionInitializationResult.Success(manifestUrl = manifestUrl)
         }
 
-    private fun continuouslyFetchTrackingDataJob(trackingDataFetcher: TrackingDataFetcher, pollFrequency: Duration) =
-        mainScope.launch {
-            var initialFetchNeeded = true
-            while (isActive) {
-                if (initialFetchNeeded || player.isPlaying) {
-                    initialFetchNeeded = false
-                    fetchTrackingData(trackingDataFetcher)
-                }
-                delay(pollFrequency.inWholeMilliseconds)
+    private fun continuouslyFetchTrackingDataJob(
+        trackingDataFetcher: TrackingDataFetcher,
+        pollFrequency: Duration,
+    ): Job = mainScope.launch {
+        var initialFetchNeeded = true
+        while (isActive) {
+            if (initialFetchNeeded || player.isPlaying) {
+                initialFetchNeeded = false
+                fetchTrackingData(trackingDataFetcher)
             }
+            delay(pollFrequency.inWholeMilliseconds)
         }
+    }
 
     private suspend fun fetchTrackingData(trackingDataFetcher: TrackingDataFetcher) = runCatchingCooperative {
         val avails = trackingDataFetcher.fetchTrackingData()

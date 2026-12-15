@@ -7,9 +7,9 @@ import com.bitmovin.player.integration.mediatailor.model.MediaTailorTrackingResp
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import com.bitmovin.player.integration.mediatailor.network.HttpClient
 import com.bitmovin.player.integration.mediatailor.network.HttpRequestResult
+import com.bitmovin.player.integration.mediatailor.util.runCatchingCooperative
 import java.net.URLDecoder
 import java.net.URLEncoder
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.Json
 import okio.IOException
 
@@ -41,17 +41,12 @@ internal class PagedTrackingDataFetcher(
 
     override suspend fun fetchTrackingData(): List<Avail> {
         val requestToken = nextToken
-        val response = try {
+        val response = runCatchingCooperative {
             val url = if (requestToken == null) trackingUrl else withNextToken(trackingUrl, requestToken)
             httpClient.getTrackingResponse(url)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (requestToken != null && e.invalidatesNextToken()) {
-                nextToken = null
-            }
-            throw e
-        }
+        }.onFailure {
+            if (requestToken != null && it.invalidatesNextToken()) nextToken = null
+        }.getOrThrow()
         nextToken = response.nextToken?.takeIf { it.isNotBlank() && isUsableAsNextToken(it) }
         val avails = if (requestToken == null) response.avails else mergeAvails(knownAvails, response.avails)
         knownAvails = dropEndedBefore(avails, pruningCutoff())
@@ -136,8 +131,9 @@ internal class PagedTrackingDataFetcher(
         }
 
         // URLDecoder turns `+` into a space, but in a base64 token it is a literal plus.
-        private fun decodeNextToken(nextToken: String): String =
-            URLDecoder.decode(nextToken.replace("+", "%2B"), "UTF-8")
+        private fun decodeNextToken(nextToken: String): String {
+            return URLDecoder.decode(nextToken.replace("+", "%2B"), "UTF-8")
+        }
     }
 }
 
