@@ -11,7 +11,9 @@ import com.bitmovin.player.integration.mediatailor.DefaultAdPlaybackTracker
 import com.bitmovin.player.integration.mediatailor.DefaultAdsMapper
 import com.bitmovin.player.integration.mediatailor.DefaultMediaTailorSession
 import com.bitmovin.player.integration.mediatailor.DefaultMediaTailorSessionEventEmitter
+import com.bitmovin.player.integration.mediatailor.DefaultNextTokenUrlBuilder
 import com.bitmovin.player.integration.mediatailor.DefaultTrackingDataFetcher
+import com.bitmovin.player.integration.mediatailor.DefaultTrackingResponseMerger
 import com.bitmovin.player.integration.mediatailor.MediaTailorSession
 import com.bitmovin.player.integration.mediatailor.MediaTailorSessionEventEmitter
 import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher
@@ -78,7 +80,13 @@ internal class DependencyFactory {
     ): TrackingDataFetcher = if (
         assetType is MediaTailorAssetType.Linear && assetType.config.trackingRequestPaginationEnabled
     ) {
-        PagedTrackingDataFetcher(trackingUrl, httpClient, pruningCutoff = { player.dvrPruningCutoff() })
+        PagedTrackingDataFetcher(
+            trackingUrl,
+            httpClient,
+            pruningCutoff = { player.dvrPruningCutoff() },
+            trackingResponseMerger = DefaultTrackingResponseMerger(),
+            nextTokenUrlBuilder = DefaultNextTokenUrlBuilder(),
+        )
     } else {
         DefaultTrackingDataFetcher(trackingUrl, httpClient)
     }

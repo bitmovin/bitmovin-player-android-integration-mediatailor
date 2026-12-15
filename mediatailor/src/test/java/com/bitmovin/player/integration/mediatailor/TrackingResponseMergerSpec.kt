@@ -1,9 +1,5 @@
 package com.bitmovin.player.integration.mediatailor
 
-import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.dropEndedBefore
-import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.isUsableAsNextToken
-import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.mergeAvails
-import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.withNextToken
 import com.bitmovin.player.integration.mediatailor.model.Ad
 import com.bitmovin.player.integration.mediatailor.model.AdVerification
 import com.bitmovin.player.integration.mediatailor.model.AdVerifications
@@ -17,25 +13,25 @@ import strikt.assertions.containsExactlyInAnyOrder
 import strikt.assertions.hasSize
 import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
-import strikt.assertions.isFalse
-import strikt.assertions.isTrue
 
-class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
-    describe("mergeAvails") {
+class TrackingResponseMergerSpec : DescribeSpec({
+    val merger = DefaultTrackingResponseMerger()
+
+    describe("merge") {
         it("adds avails that are not known yet") {
-            val result = mergeAvails(listOf(avail("1", 10.0)), listOf(avail("2", 50.0)))
+            val result = merger.merge(listOf(avail("1", 10.0)), listOf(avail("2", 50.0)))
 
             expectThat(result.map { it.availId }).containsExactly("1", "2")
         }
 
         it("keeps known avails that are missing in the incoming avails") {
-            val result = mergeAvails(listOf(avail("1", 10.0), avail("2", 50.0)), emptyList())
+            val result = merger.merge(listOf(avail("1", 10.0), avail("2", 50.0)), emptyList())
 
             expectThat(result.map { it.availId }).containsExactly("1", "2")
         }
 
         it("sorts the result by start time") {
-            val result = mergeAvails(listOf(avail("2", 50.0)), listOf(avail("1", 10.0), avail("3", 90.0)))
+            val result = merger.merge(listOf(avail("2", 50.0)), listOf(avail("1", 10.0), avail("3", 90.0)))
 
             expectThat(result.map { it.availId }).containsExactly("1", "2", "3")
         }
@@ -49,7 +45,7 @@ class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
             val incoming = avail("1", 10.0, ads = listOf(ad("a3", 40.0, events("a3", 2))))
 
             it("keeps the known ads and adds the new one") {
-                val result = mergeAvails(listOf(existing), listOf(incoming))
+                val result = merger.merge(listOf(existing), listOf(incoming))
 
                 expectThat(result).hasSize(1)
                 expectThat(result.single().ads.map { it.adId }).containsExactly("a1", "a2", "a3")
@@ -69,7 +65,7 @@ class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
                 duration = 90.156,
                 ads = listOf(ad("a1", 6130.077, events("a1", 2))),
             )
-            val result = mergeAvails(listOf(existing), listOf(incoming))
+            val result = merger.merge(listOf(existing), listOf(incoming))
 
             it("does not duplicate avails or ads") {
                 expectThat(result).hasSize(1)
@@ -113,7 +109,7 @@ class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
                     ),
                 ),
             )
-            val result = mergeAvails(listOf(existing), listOf(incoming)).single().ads.single()
+            val result = merger.merge(listOf(existing), listOf(incoming)).single().ads.single()
 
             it("keeps events that share an eventId but have different beacon urls") {
                 expectThat(result.trackingEvents.map { it.eventType to it.beaconUrls.single() })
@@ -137,7 +133,7 @@ class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
                 val existing = avail("1", 10.0, ads = listOf(ad("a1", 10.0, events("a1", 3))))
                 val incoming = avail("1", 10.0, ads = listOf(ad("a1", 10.0, emptyList())))
 
-                val result = mergeAvails(listOf(existing), listOf(incoming))
+                val result = merger.merge(listOf(existing), listOf(incoming))
 
                 expectThat(result.single().ads.single().trackingEvents).hasSize(3)
             }
@@ -147,7 +143,7 @@ class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
             val known = verifications("http://x/known.js")
             val existing = avail("1", 10.0, ads = listOf(ad("a1", 10.0, events("a1", 2), adVerifications = known)))
 
-            fun mergedAd(incomingAd: Ad) = mergeAvails(
+            fun mergedAd(incomingAd: Ad) = merger.merge(
                 listOf(existing),
                 listOf(avail("1", 10.0, ads = listOf(incomingAd))),
             ).single().ads.single()
@@ -183,7 +179,7 @@ class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
         // ends at 40, 60 and 80
         val avails = listOf(avail("386", 10.0), avail("392", 30.0), avail("398", 50.0))
 
-        fun ids(cutoff: Double?) = dropEndedBefore(avails, cutoff).map { it.availId }
+        fun ids(cutoff: Double?) = merger.dropEndedBefore(avails, cutoff).map { it.availId }
 
         it("keeps everything without a cutoff") {
             expectThat(ids(null)).containsExactly("386", "392", "398")
@@ -203,44 +199,7 @@ class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
 
         it("does not depend on the avail ids, so DASH style ids are pruned too") {
             val dash = listOf(avail("PT10S_1", 10.0), avail("PT30S_1", 30.0), avail("PT50S_1", 50.0))
-            expectThat(dropEndedBefore(dash, 50.0).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
-        }
-    }
-
-    describe("isUsableAsNextToken") {
-        it("accepts raw and percent-encoded base64 tokens") {
-            expectThat(isUsableAsNextToken("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ==")).isTrue()
-            expectThat(isUsableAsNextToken("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ%3D%3D")).isTrue()
-        }
-
-        it("rejects a token with a malformed percent-encoding") {
-            expectThat(isUsableAsNextToken("t%zz")).isFalse()
-            expectThat(isUsableAsNextToken("t%")).isFalse()
-        }
-    }
-
-    describe("withNextToken") {
-        val url = "https://example.com/v1/tracking/hash/config/session"
-        val base64Token = "UFQxSDQxTTMyLjQ5MDAwMVNfMjAyNi0xMC0zMFQwMTo1OTozMi44MzA1OTA3MTlaXzE="
-        val expected = "$url?aws.nextToken=UFQxSDQxTTMyLjQ5MDAwMVNfMjAyNi0xMC0zMFQwMTo1OTozMi44MzA1OTA3MTlaXzE%3D"
-
-        it("encodes a raw token once") {
-            expectThat(withNextToken(url, base64Token)).isEqualTo(expected)
-        }
-
-        it("does not encode an already encoded token twice") {
-            expectThat(withNextToken(url, base64Token.replace("=", "%3D"))).isEqualTo(expected)
-        }
-
-        it("encodes base64 special characters and keeps a literal plus") {
-            expectThat(withNextToken(url, "ab+c/d=="))
-                .isEqualTo("$url?aws.nextToken=ab%2Bc%2Fd%3D%3D")
-            expectThat(withNextToken(url, "ab%2Bc%2Fd%3D%3D"))
-                .isEqualTo("$url?aws.nextToken=ab%2Bc%2Fd%3D%3D")
-        }
-
-        it("preserves existing query parameters") {
-            expectThat(withNextToken("$url?foo=bar", "abc=")).isEqualTo("$url?foo=bar&aws.nextToken=abc%3D")
+            expectThat(merger.dropEndedBefore(dash, 50.0).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
         }
     }
 })
