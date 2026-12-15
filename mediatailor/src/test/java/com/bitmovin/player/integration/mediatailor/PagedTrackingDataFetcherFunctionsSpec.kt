@@ -1,16 +1,16 @@
 package com.bitmovin.player.integration.mediatailor
 
-import com.bitmovin.player.api.Player
+import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.dropEndedBefore
+import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.isUsableAsNextToken
+import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.mergeAvails
+import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher.Companion.withNextToken
 import com.bitmovin.player.integration.mediatailor.model.Ad
 import com.bitmovin.player.integration.mediatailor.model.AdVerification
 import com.bitmovin.player.integration.mediatailor.model.AdVerifications
 import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
 import com.bitmovin.player.integration.mediatailor.model.VerificationJavaScriptResource
-import com.bitmovin.player.integration.mediatailor.util.dvrPruningCutoff
 import io.kotest.core.spec.style.DescribeSpec
-import io.mockk.every
-import io.mockk.mockk
 import strikt.api.expectThat
 import strikt.assertions.containsExactly
 import strikt.assertions.containsExactlyInAnyOrder
@@ -18,10 +18,9 @@ import strikt.assertions.hasSize
 import strikt.assertions.isEmpty
 import strikt.assertions.isEqualTo
 import strikt.assertions.isFalse
-import strikt.assertions.isNull
 import strikt.assertions.isTrue
 
-class TrackingResponseMergerSpec : DescribeSpec({
+class PagedTrackingDataFetcherFunctionsSpec : DescribeSpec({
     describe("mergeAvails") {
         it("adds avails that are not known yet") {
             val result = mergeAvails(listOf(avail("1", 10.0)), listOf(avail("2", 50.0)))
@@ -184,7 +183,7 @@ class TrackingResponseMergerSpec : DescribeSpec({
         // ends at 40, 60 and 80
         val avails = listOf(avail("386", 10.0), avail("392", 30.0), avail("398", 50.0))
 
-        fun ids(cutoff: Double?) = avails.dropEndedBefore(cutoff).map { it.availId }
+        fun ids(cutoff: Double?) = dropEndedBefore(avails, cutoff).map { it.availId }
 
         it("keeps everything without a cutoff") {
             expectThat(ids(null)).containsExactly("386", "392", "398")
@@ -204,63 +203,19 @@ class TrackingResponseMergerSpec : DescribeSpec({
 
         it("does not depend on the avail ids, so DASH style ids are pruned too") {
             val dash = listOf(avail("PT10S_1", 10.0), avail("PT30S_1", 30.0), avail("PT50S_1", 50.0))
-            expectThat(dash.dropEndedBefore(50.0).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
-        }
-    }
-
-    describe("Player.dvrPruningCutoff") {
-        fun cutoff(isLive: Boolean = true, currentTime: Double = 1000.0, timeShift: Double = 0.0, maxTimeShift: Double = 0.0, minTimeShiftBufferDepth: Double = -40.0): Double? {
-            val player = mockk<Player>(relaxed = true)
-            every { player.isLive } returns isLive
-            every { player.currentTime } returns currentTime
-            every { player.timeShift } returns timeShift
-            every { player.maxTimeShift } returns maxTimeShift
-            every { player.source?.config?.liveConfig?.minTimeShiftBufferDepth } returns minTimeShiftBufferDepth
-            return player.dvrPruningCutoff()
-        }
-
-        it("is null when the source is not live, e.g. while the live window is not known yet") {
-            expectThat(cutoff(isLive = false, maxTimeShift = -120.0)).isNull()
-        }
-
-        it("is the start of the time shift window when time shifting is possible") {
-            // live edge 1000, window 120 s
-            expectThat(cutoff(maxTimeShift = -120.0)).isEqualTo(880.0)
-        }
-
-        it("uses the live edge, not the current position, when the player is time shifted") {
-            // current position 950 is 50 s behind the live edge 1000
-            expectThat(cutoff(currentTime = 950.0, timeShift = -50.0, maxTimeShift = -120.0))
-                .isEqualTo(880.0)
-        }
-
-        it("is the current position minus the min time shift buffer depth when time shifting is not possible") {
-            expectThat(cutoff(maxTimeShift = 0.0, minTimeShiftBufferDepth = -40.0)).isEqualTo(960.0)
-        }
-
-        it("uses a custom min time shift buffer depth") {
-            expectThat(cutoff(maxTimeShift = 0.0, minTimeShiftBufferDepth = -600.0)).isEqualTo(400.0)
-        }
-
-        it("keeps every ad break of a growing live window that is still too short for time shifting") {
-            // The stream started at 1000 and is 30 s old, so every avail ended at or after 1000
-            val avails = listOf(avail("1", 1000.0, duration = 10.0), avail("2", 1015.0, duration = 10.0))
-
-            val result = avails.dropEndedBefore(cutoff(currentTime = 1030.0, maxTimeShift = 0.0))
-
-            expectThat(result.map { it.availId }).containsExactly("1", "2")
+            expectThat(dropEndedBefore(dash, 50.0).map { it.availId }).containsExactly("PT30S_1", "PT50S_1")
         }
     }
 
     describe("isUsableAsNextToken") {
         it("accepts raw and percent-encoded base64 tokens") {
-            expectThat("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ==".isUsableAsNextToken()).isTrue()
-            expectThat("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ%3D%3D".isUsableAsNextToken()).isTrue()
+            expectThat(isUsableAsNextToken("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ==")).isTrue()
+            expectThat(isUsableAsNextToken("UFQyTV8yMDI2LTEyLTAyVDA5OjMzOjU4LjM5MDgyMzg0OVpfMQ%3D%3D")).isTrue()
         }
 
         it("rejects a token with a malformed percent-encoding") {
-            expectThat("t%zz".isUsableAsNextToken()).isFalse()
-            expectThat("t%".isUsableAsNextToken()).isFalse()
+            expectThat(isUsableAsNextToken("t%zz")).isFalse()
+            expectThat(isUsableAsNextToken("t%")).isFalse()
         }
     }
 
@@ -270,22 +225,22 @@ class TrackingResponseMergerSpec : DescribeSpec({
         val expected = "$url?aws.nextToken=UFQxSDQxTTMyLjQ5MDAwMVNfMjAyNi0xMC0zMFQwMTo1OTozMi44MzA1OTA3MTlaXzE%3D"
 
         it("encodes a raw token once") {
-            expectThat(url.withNextToken(base64Token)).isEqualTo(expected)
+            expectThat(withNextToken(url, base64Token)).isEqualTo(expected)
         }
 
         it("does not encode an already encoded token twice") {
-            expectThat(url.withNextToken(base64Token.replace("=", "%3D"))).isEqualTo(expected)
+            expectThat(withNextToken(url, base64Token.replace("=", "%3D"))).isEqualTo(expected)
         }
 
         it("encodes base64 special characters and keeps a literal plus") {
-            expectThat(url.withNextToken("ab+c/d=="))
+            expectThat(withNextToken(url, "ab+c/d=="))
                 .isEqualTo("$url?aws.nextToken=ab%2Bc%2Fd%3D%3D")
-            expectThat(url.withNextToken("ab%2Bc%2Fd%3D%3D"))
+            expectThat(withNextToken(url, "ab%2Bc%2Fd%3D%3D"))
                 .isEqualTo("$url?aws.nextToken=ab%2Bc%2Fd%3D%3D")
         }
 
         it("preserves existing query parameters") {
-            expectThat("$url?foo=bar".withNextToken("abc=")).isEqualTo("$url?foo=bar&aws.nextToken=abc%3D")
+            expectThat(withNextToken("$url?foo=bar", "abc=")).isEqualTo("$url?foo=bar&aws.nextToken=abc%3D")
         }
     }
 })
