@@ -11,8 +11,12 @@ import com.bitmovin.player.integration.mediatailor.DefaultAdPlaybackTracker
 import com.bitmovin.player.integration.mediatailor.DefaultAdsMapper
 import com.bitmovin.player.integration.mediatailor.DefaultMediaTailorSession
 import com.bitmovin.player.integration.mediatailor.DefaultMediaTailorSessionEventEmitter
+import com.bitmovin.player.integration.mediatailor.DefaultTrackingDataFetcher
 import com.bitmovin.player.integration.mediatailor.MediaTailorSession
 import com.bitmovin.player.integration.mediatailor.MediaTailorSessionEventEmitter
+import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher
+import com.bitmovin.player.integration.mediatailor.TrackingDataFetcher
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorAssetType
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorSessionConfig
 import com.bitmovin.player.integration.mediatailor.eventEmitter.DefaultEventEmitter
 import com.bitmovin.player.integration.mediatailor.eventEmitter.InternalEventEmitter
@@ -63,7 +67,24 @@ internal class DependencyFactory {
             player,
             httpClient,
             adsMapper,
+            this,
         )
+
+    /**
+     * A [PagedTrackingDataFetcher] for linear assets with tracking request pagination, which prunes by the player's
+     * time shift (DVR) window, otherwise a [DefaultTrackingDataFetcher].
+     */
+    fun createTrackingDataFetcher(
+        player: Player,
+        httpClient: HttpClient,
+        trackingUrl: String,
+        assetType: MediaTailorAssetType,
+    ): TrackingDataFetcher =
+        if (assetType is MediaTailorAssetType.Linear && assetType.config.trackingRequestPaginationEnabled) {
+            PagedTrackingDataFetcher(trackingUrl, httpClient, pruningCutoff = { player.dvrPruningCutoff() })
+        } else {
+            DefaultTrackingDataFetcher(trackingUrl, httpClient)
+        }
 
     fun createAdsMapper(): AdsMapper = DefaultAdsMapper()
     fun createHttpClient(): HttpClient = DefaultHttpClient()
