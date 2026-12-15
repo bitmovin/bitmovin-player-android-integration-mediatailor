@@ -12,9 +12,12 @@ import io.kotest.core.spec.style.DescribeSpec
 import io.mockk.every
 import io.mockk.mockk
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -444,6 +447,19 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             poll()
 
             expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+        }
+
+        it("reports the ads with ad verifications that could not be decoded") {
+            val reported = mutableListOf<UndecodableAdVerifications>()
+            val collector = CoroutineScope(testDispatcher).launch { session.undecodableAdVerifications.toList(reported) }
+            httpClient.responses.add(ok(avail("1", 10.0, "a1", "a2", adVerifications = """[{"vendor": {}}, {"vendor": "v"}]""")))
+
+            load()
+            collector.cancel()
+
+            expectThat(reported.toList()).isEqualTo(
+                listOf(UndecodableAdVerifications("a1", 1), UndecodableAdVerifications("a2", 1)),
+            )
         }
 
         it("emits no ad breaks before a response") {

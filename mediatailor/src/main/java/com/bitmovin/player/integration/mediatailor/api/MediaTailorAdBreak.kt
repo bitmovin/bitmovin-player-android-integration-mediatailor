@@ -71,13 +71,6 @@ public data class MediaTailorLinearAd(
      * Represents MediaTailor `adVerifications`.
      */
     public val adVerifications: List<MediaTailorAdVerification> = emptyList(),
-    /**
-     * The JSON text of each MediaTailor `adVerifications` entry of this ad that could not be decoded into a
-     * [MediaTailorAdVerification]. Empty if all entries could be decoded.
-     *
-     * A [MediaTailorEvent.Warning] is emitted once per ad that has such entries.
-     */
-    public val undecodableAdVerificationsJson: List<String> = emptyList(),
 ) {
     /**
      * Ad click through url, if present.

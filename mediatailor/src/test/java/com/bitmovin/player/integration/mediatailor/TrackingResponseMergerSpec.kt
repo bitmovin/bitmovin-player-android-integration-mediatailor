@@ -164,9 +164,9 @@ class TrackingResponseMergerSpec : DescribeSpec({
             }
 
             it("takes incoming adVerifications that only have undecodable entries") {
-                val incoming = ad("a1", 10.0, emptyList()).copy(adVerifications = AdVerifications(undecodable = listOf("{}")))
+                val incoming = ad("a1", 10.0, emptyList()).copy(adVerifications = AdVerifications(undecodableCount = 1))
 
-                expectThat(mergedAd(incoming).adVerifications).isEqualTo(AdVerifications(undecodable = listOf("{}")))
+                expectThat(mergedAd(incoming).adVerifications).isEqualTo(AdVerifications(undecodableCount = 1))
             }
 
             it("still merges the tracking events while keeping the adVerifications") {

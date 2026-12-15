@@ -144,7 +144,7 @@ class AdsMapperSpec : DescribeSpec({
     }
 
     describe("adVerifications") {
-        fun mapLinearAd(adVerificationsEntry: String): MediaTailorLinearAd {
+        fun decodeAd(adVerificationsEntry: String): Ad {
             val adJson = """
                 {
                     "adId": "ad1",
@@ -155,7 +155,11 @@ class AdsMapperSpec : DescribeSpec({
                     "trackingEvents": []$adVerificationsEntry
                 }
             """.trimIndent()
-            val ad = Json { ignoreUnknownKeys = true }.decodeFromString<Ad>(adJson)
+            return Json { ignoreUnknownKeys = true }.decodeFromString<Ad>(adJson)
+        }
+
+        fun mapLinearAd(adVerificationsEntry: String): MediaTailorLinearAd {
+            val ad = decodeAd(adVerificationsEntry)
             val avail = Avail(
                 availId = "avail1",
                 startTimeInSeconds = 10.0,
@@ -247,25 +251,23 @@ class AdsMapperSpec : DescribeSpec({
 
         it("maps missing, null or empty adVerifications to an empty list") {
             listOf("", """, "adVerifications": null""", """, "adVerifications": []""").forEach { entry ->
-                val ad = mapLinearAd(entry)
-
-                expectThat(ad.adVerifications).isEmpty()
-                expectThat(ad.undecodableAdVerificationsJson).isEmpty()
+                expectThat(mapAd(entry)).isEmpty()
+                expectThat(decodeAd(entry).adVerifications.undecodableCount).isEqualTo(0)
             }
         }
 
-        it("keeps a non-array adVerifications value as undecodable JSON") {
-            val ad = mapLinearAd(""", "adVerifications": {"vendor": "v"}""")
+        it("maps a non-array adVerifications value to an empty list and counts it as undecodable") {
+            val entry = """, "adVerifications": {"vendor": "v"}"""
 
-            expectThat(ad.adVerifications).isEmpty()
-            expectThat(ad.undecodableAdVerificationsJson).isEqualTo(listOf("""{"vendor":"v"}"""))
+            expectThat(mapAd(entry)).isEmpty()
+            expectThat(decodeAd(entry).adVerifications.undecodableCount).isEqualTo(1)
         }
 
-        it("keeps an entry that cannot be decoded as JSON and decodes the others") {
-            val ad = mapLinearAd(""", "adVerifications": [{"vendor": {"not": "a string"}}, {"vendor": "v"}]""")
+        it("skips and counts an entry that cannot be decoded and decodes the others") {
+            val entry = """, "adVerifications": [{"vendor": {"not": "a string"}}, {"vendor": "v"}]"""
 
-            expectThat(ad.adVerifications.map { it.vendor }).isEqualTo(listOf("v"))
-            expectThat(ad.undecodableAdVerificationsJson).isEqualTo(listOf("""{"vendor":{"not":"a string"}}"""))
+            expectThat(mapAd(entry).map { it.vendor }).isEqualTo(listOf("v"))
+            expectThat(decodeAd(entry).adVerifications.undecodableCount).isEqualTo(1)
         }
 
         it("accepts a boolean browserOptional, as VAST defines it") {

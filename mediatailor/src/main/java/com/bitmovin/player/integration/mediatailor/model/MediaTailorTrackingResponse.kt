@@ -45,16 +45,15 @@ internal data class Ad(
 )
 
 /**
- * The decoded MediaTailor `adVerifications` of an ad.
- *
- * [undecodable] holds the JSON text of each entry that could not be decoded, so it is not lost.
+ * The decoded MediaTailor `adVerifications` of an ad. [undecodableCount] is the number of entries that could not be
+ * decoded and were skipped.
  */
 internal data class AdVerifications(
     val entries: List<AdVerification> = emptyList(),
-    val undecodable: List<String> = emptyList(),
+    val undecodableCount: Int = 0,
 ) {
     val isEmpty: Boolean
-        get() = entries.isEmpty() && undecodable.isEmpty()
+        get() = entries.isEmpty() && undecodableCount == 0
 }
 
 /**
@@ -98,9 +97,9 @@ internal data class VerificationTrackingEvent(
 )
 
 /**
- * Decodes `adVerifications` entry by entry: an entry that cannot be decoded is kept as JSON text in
- * [AdVerifications.undecodable] instead of failing the whole tracking response. `null` decodes to no entries, any
- * other non-array value is kept as a single undecodable entry.
+ * Decodes `adVerifications` entry by entry: an entry that cannot be decoded is skipped (and counted) instead of
+ * failing the whole tracking response. `null` decodes to no entries, any other non-array value counts as one
+ * undecodable entry.
  */
 internal object AdVerificationsSerializer : KSerializer<AdVerifications> {
     private val delegate = ListSerializer(AdVerification.serializer())
@@ -111,19 +110,19 @@ internal object AdVerificationsSerializer : KSerializer<AdVerifications> {
         val array = when (val element = jsonDecoder.decodeJsonElement()) {
             is JsonNull -> return AdVerifications()
             is JsonArray -> element
-            else -> return AdVerifications(undecodable = listOf(element.toString()))
+            else -> return AdVerifications(undecodableCount = 1)
         }
         val entries = mutableListOf<AdVerification>()
-        val undecodable = mutableListOf<String>()
+        var undecodableCount = 0
         array.forEach { element ->
             try {
                 entries += jsonDecoder.json.decodeFromJsonElement(AdVerification.serializer(), element)
             } catch (e: IllegalArgumentException) {
                 // Includes SerializationException
-                undecodable += element.toString()
+                undecodableCount++
             }
         }
-        return AdVerifications(entries, undecodable)
+        return AdVerifications(entries, undecodableCount)
     }
 
     override fun serialize(encoder: Encoder, value: AdVerifications) = delegate.serialize(encoder, value.entries)

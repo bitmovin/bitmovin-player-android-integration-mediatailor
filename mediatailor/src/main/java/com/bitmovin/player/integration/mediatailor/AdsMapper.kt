@@ -35,7 +35,6 @@ internal class DefaultAdsMapper : AdsMapper {
                             )
                         },
                         adVerifications = ad.adVerifications.entries.map { it.toMediaTailorAdVerification() },
-                        undecodableAdVerificationsJson = ad.adVerifications.undecodable,
                     )
                 },
                 scheduleTime = avail.startTimeInSeconds,

@@ -22,7 +22,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -36,7 +39,12 @@ internal interface MediaTailorSession : Disposable {
     suspend fun initialize(sessionConfig: MediaTailorSessionConfig): SessionInitializationResult
     val isInitialized: Boolean
     val adBreaks: StateFlow<List<MediaTailorAdBreak>>
+
+    /** Ads with `adVerifications` entries that could not be decoded, reported with every tracking response. */
+    val undecodableAdVerifications: Flow<UndecodableAdVerifications>
 }
+
+internal data class UndecodableAdVerifications(val adId: String, val count: Int)
 
 internal class DefaultMediaTailorSession(
     private val player: Player,
@@ -48,6 +56,12 @@ internal class DefaultMediaTailorSession(
     private val _adBreaks = MutableStateFlow<List<MediaTailorAdBreak>>(emptyList())
     override val adBreaks: StateFlow<List<MediaTailorAdBreak>>
         get() = _adBreaks
+    private val _undecodableAdVerifications = MutableSharedFlow<UndecodableAdVerifications>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val undecodableAdVerifications: Flow<UndecodableAdVerifications>
+        get() = _undecodableAdVerifications
 
     private var trackingUrl: String? = null
     private var sessionConfig: MediaTailorSessionConfig? = null
@@ -129,7 +143,7 @@ internal class DefaultMediaTailorSession(
             return
         }
         val response = requestTrackingData(trackingUrl)
-        _adBreaks.update { adsMapper.mapAdBreaks(response.avails) }
+        updateAdBreaks(response.avails)
     }
 
     /**
@@ -157,7 +171,18 @@ internal class DefaultMediaTailorSession(
         pagedAvails = (if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails))
             .dropEndedBefore(player.dvrPruningCutoff())
         nextToken = response.nextToken?.takeIf { it.isNotBlank() }
-        _adBreaks.update { adsMapper.mapAdBreaks(pagedAvails) }
+        updateAdBreaks(pagedAvails)
+    }
+
+    private fun updateAdBreaks(avails: List<Avail>) {
+        _adBreaks.update { adsMapper.mapAdBreaks(avails) }
+        avails.flatMap { it.ads }
+            .filter { it.adVerifications.undecodableCount > 0 }
+            .forEach {
+                _undecodableAdVerifications.tryEmit(
+                    UndecodableAdVerifications(it.adId, it.adVerifications.undecodableCount),
+                )
+            }
     }
 
     private fun clearPaginationState() {
