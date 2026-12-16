@@ -65,6 +65,12 @@ public data class MediaTailorLinearAd(
      */
     public val formattedDuration: String,
     public val trackingEvents: List<MediaTailorTrackingEvent>,
+    /**
+     * Ad verifications of this ad, e.g. for an Open Measurement SDK integration. Empty if the ad has none.
+     *
+     * Represents MediaTailor `adVerifications`.
+     */
+    public val adVerifications: List<MediaTailorAdVerification> = emptyList(),
 ) {
     /**
      * Ad click through url, if present.

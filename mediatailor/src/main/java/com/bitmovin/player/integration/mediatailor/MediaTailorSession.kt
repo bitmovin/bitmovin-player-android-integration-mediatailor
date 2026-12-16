@@ -6,20 +6,26 @@ import com.bitmovin.player.integration.mediatailor.api.MediaTailorAdBreak
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorAssetType
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorSessionConfig
 import com.bitmovin.player.integration.mediatailor.api.SessionInitializationResult
+import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.MediaTailorSessionInitializationResponse
 import com.bitmovin.player.integration.mediatailor.model.MediaTailorTrackingResponse
 import com.bitmovin.player.integration.mediatailor.network.HttpClient
 import com.bitmovin.player.integration.mediatailor.network.isSuccess
 import com.bitmovin.player.integration.mediatailor.util.Disposable
+import com.bitmovin.player.integration.mediatailor.util.dvrPruningCutoff
 import com.bitmovin.player.integration.mediatailor.util.eventFlow
 import com.bitmovin.player.integration.mediatailor.util.runCatchingCooperative
 import java.net.URI
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -33,7 +39,12 @@ internal interface MediaTailorSession : Disposable {
     suspend fun initialize(sessionConfig: MediaTailorSessionConfig): SessionInitializationResult
     val isInitialized: Boolean
     val adBreaks: StateFlow<List<MediaTailorAdBreak>>
+
+    /** Ads with `adVerifications` entries that could not be decoded, reported with every tracking response. */
+    val undecodableAdVerifications: Flow<UndecodableAdVerifications>
 }
+
+internal data class UndecodableAdVerifications(val adId: String, val count: Int)
 
 internal class DefaultMediaTailorSession(
     private val player: Player,
@@ -45,10 +56,18 @@ internal class DefaultMediaTailorSession(
     private val _adBreaks = MutableStateFlow<List<MediaTailorAdBreak>>(emptyList())
     override val adBreaks: StateFlow<List<MediaTailorAdBreak>>
         get() = _adBreaks
+    private val _undecodableAdVerifications = MutableSharedFlow<UndecodableAdVerifications>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val undecodableAdVerifications: Flow<UndecodableAdVerifications>
+        get() = _undecodableAdVerifications
 
     private var trackingUrl: String? = null
     private var sessionConfig: MediaTailorSessionConfig? = null
     private var refreshTrackingResponseJob: Job? = null
+    private var nextToken: String? = null
+    private var pagedAvails: List<Avail> = emptyList()
 
     init {
         mainScope.launch {
@@ -57,6 +76,7 @@ internal class DefaultMediaTailorSession(
                     MediaTailorAssetType.Vod -> mainScope.launch { fetchTrackingData() }
                     is MediaTailorAssetType.Linear -> {
                         refreshTrackingResponseJob?.cancel()
+                        clearPaginationState()
                         refreshTrackingResponseJob = continuouslyFetchTrackingDataJob(
                             assetType.config.trackingRequestPollFrequency,
                         )
@@ -70,6 +90,7 @@ internal class DefaultMediaTailorSession(
             player.eventFlow<SourceEvent.Unloaded>().collect {
                 refreshTrackingResponseJob?.cancel()
                 refreshTrackingResponseJob = null
+                clearPaginationState()
             }
         }
     }
@@ -91,6 +112,7 @@ internal class DefaultMediaTailorSession(
 
             this@DefaultMediaTailorSession.sessionConfig = sessionConfig
             this@DefaultMediaTailorSession.trackingUrl = trackingUrl
+            clearPaginationState()
 
             return@withContext SessionInitializationResult.Success(manifestUrl = manifestUrl)
         }
@@ -115,8 +137,57 @@ internal class DefaultMediaTailorSession(
 
     private suspend fun requestTrackingData() {
         val trackingUrl = trackingUrl ?: return
+        val assetType = sessionConfig?.assetType
+        if (assetType is MediaTailorAssetType.Linear && assetType.config.trackingRequestPaginationEnabled) {
+            requestPagedTrackingData(trackingUrl)
+            return
+        }
         val response = requestTrackingData(trackingUrl)
-        _adBreaks.update { adsMapper.mapAdBreaks(response.avails) }
+        updateAdBreaks(response.avails)
+    }
+
+    /**
+     * Requests the tracking data with the `aws.nextToken` of the previous response, if there is one.
+     *
+     * - Without a token, the response contains all avails and replaces the known avails.
+     * - With a token, the response only contains what is new and is merged into the known avails.
+     * - If a request with a token fails (including building its URL), the token is dropped so that the next request is
+     *   a full one. The known avails are kept.
+     */
+    private suspend fun requestPagedTrackingData(trackingUrl: String) {
+        // Captured before sending, the state must not be read again to decide how to handle the response.
+        val requestToken = nextToken
+        val response = try {
+            val url = if (requestToken == null) trackingUrl else trackingUrl.withNextToken(requestToken)
+            requestTrackingData(url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (requestToken != null) {
+                nextToken = null
+            }
+            throw e
+        }
+        pagedAvails = (if (requestToken == null) response.avails else mergeAvails(pagedAvails, response.avails))
+            .dropEndedBefore(player.dvrPruningCutoff())
+        nextToken = response.nextToken?.takeIf { it.isNotBlank() }
+        updateAdBreaks(pagedAvails)
+    }
+
+    private fun updateAdBreaks(avails: List<Avail>) {
+        _adBreaks.update { adsMapper.mapAdBreaks(avails) }
+        avails.flatMap { it.ads }
+            .filter { it.adVerifications.undecodableCount > 0 }
+            .forEach {
+                _undecodableAdVerifications.tryEmit(
+                    UndecodableAdVerifications(it.adId, it.adVerifications.undecodableCount),
+                )
+            }
+    }
+
+    private fun clearPaginationState() {
+        nextToken = null
+        pagedAvails = emptyList()
     }
 
     /**
@@ -155,6 +226,7 @@ internal class DefaultMediaTailorSession(
     override fun dispose() {
         trackingUrl = null
         sessionConfig = null
+        clearPaginationState()
         mainScope.cancel()
     }
 }

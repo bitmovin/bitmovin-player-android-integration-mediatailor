@@ -64,4 +64,21 @@ public class LinearAssetTypeConfig(
      * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#ad-reporting-client-side-best-practices
      */
     public val trackingRequestPollFrequency: Duration = 4.seconds,
+    /**
+     * Whether the TrackingUrl is paged with the `aws.nextToken` query parameter.
+     * - When set to `true`, the `nextToken` of each tracking response is sent with the next request, so MediaTailor
+     *   only returns the beacons that are new since the previous response. The partial responses are merged into the
+     *   already known ad breaks. If a request that carries a token fails, the next request is sent without a token and
+     *   replaces the known ad breaks.
+     *
+     *   Paged responses never report ad breaks that left MediaTailor's window, so the known ad breaks are pruned by the
+     *   player's DVR window instead: ad breaks that ended before the start of the time shift window are dropped. When
+     *   time shifting is not possible ([com.bitmovin.player.api.Player.maxTimeShift] is `0`), ad breaks that ended more
+     *   than the source's `minTimeShiftBufferDepth` before the current position are dropped, so that nothing is dropped
+     *   while a growing live window is still too short for time shifting.
+     * - When set to `false`, every request returns (and replaces) all ad breaks.
+     *
+     * Reference: https://docs.aws.amazon.com/mediatailor/latest/ug/ad-reporting-client-side.html#gettracking
+     */
+    public val trackingRequestPaginationEnabled: Boolean = false,
 )

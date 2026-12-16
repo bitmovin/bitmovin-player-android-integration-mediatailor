@@ -5,13 +5,16 @@ import com.bitmovin.player.integration.mediatailor.api.MediaTailorEvent
 import io.kotest.core.spec.style.DescribeSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import strikt.api.expectThat
+import strikt.assertions.contains
 import strikt.assertions.containsSequence
+import strikt.assertions.hasSize
 import strikt.assertions.isA
 import strikt.assertions.isEmpty
 import strikt.assertions.single
@@ -23,6 +26,7 @@ class MediaTailorSessionEventEmitterSpec : DescribeSpec({
     val testDispatcher = UnconfinedTestDispatcher()
     lateinit var testEventEmitter: TestEventEmitter
     lateinit var adBreaksFlow: MutableStateFlow<List<MediaTailorAdBreak>>
+    lateinit var undecodableFlow: MutableSharedFlow<UndecodableAdVerifications>
     lateinit var mediaTailorSession: MediaTailorSession
     lateinit var mediaTailorSessionEventEmitter: MediaTailorSessionEventEmitter
 
@@ -36,10 +40,12 @@ class MediaTailorSessionEventEmitterSpec : DescribeSpec({
 
     fun setUp(adBreaks: List<MediaTailorAdBreak> = listOf()) {
         adBreaksFlow = MutableStateFlow(adBreaks)
+        undecodableFlow = MutableSharedFlow()
         testEventEmitter = TestEventEmitter()
         mediaTailorSession = TestMediaTailorSession(
             isInitialized = true,
             adBreaks = adBreaksFlow,
+            undecodableAdVerifications = undecodableFlow,
         )
         mediaTailorSessionEventEmitter = DefaultMediaTailorSessionEventEmitter(
             mediaTailorSession = mediaTailorSession,
@@ -107,6 +113,27 @@ class MediaTailorSessionEventEmitterSpec : DescribeSpec({
                         get { adBreaks }.containsSequence(adBreak1, adBreak2)
                     }
             }
+        }
+    }
+
+    describe("when ads with undecodable ad verifications are reported") {
+        it("emits a warning once per ad, although the same ad is reported with every tracking response") {
+            undecodableFlow.emit(UndecodableAdVerifications("a1", 1))
+            undecodableFlow.emit(UndecodableAdVerifications("a2", 2))
+            undecodableFlow.emit(UndecodableAdVerifications("a1", 1))
+
+            expectThat(testEventEmitter.emittedEvents.filterIsInstance<MediaTailorEvent.Warning>().map { it.message })
+                .hasSize(2)
+                .and {
+                    get { first() }.contains("Ad a1: 1 adVerifications entries")
+                    get { last() }.contains("Ad a2: 2 adVerifications entries")
+                }
+        }
+
+        it("emits no warning when nothing is reported") {
+            adBreaksFlow.update { emptyList() }
+
+            expectThat(testEventEmitter.emittedEvents.filterIsInstance<MediaTailorEvent.Warning>()).isEmpty()
         }
     }
 })
