@@ -77,7 +77,7 @@ dependencyResolutionManagement {
 Include the MediaTailor integration in your `build.gradle.kts` file:
 ```kotlin
 dependencies {
-    implementation("com.bitmovin.player.integration:mediatailor:0.1.3")
+    implementation("com.bitmovin.player.integration:mediatailor:0.2.0")
 }
 ```
 ## Examples

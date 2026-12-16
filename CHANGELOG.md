@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 - `LinearAssetTypeConfig.trackingRequestPaginationEnabled` to page the tracking requests of linear assets with MediaTailor's `aws.nextToken`. Paged responses are merged into the known ad breaks, and ad breaks that ended before the player's time shift (DVR) window are removed. Disabled by default.
 - `MediaTailorLinearAd.adVerifications` exposing the `adVerifications` of a linear ad as `MediaTailorAdVerification`s, e.g. for an Open Measurement SDK integration. An entry that cannot be decoded is skipped, and a `MediaTailorEvent.Warning` is emitted once per such ad
