@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `MediaTailorEvent.Warning`, emitted e.g. when `adVerifications` of an ad could not be decoded
 
 ### Changed
+- The constructors of `LinearAssetTypeConfig` and the constructor and `copy` of `MediaTailorLinearAd` have new parameters. This is source-compatible, but not binary-compatible: code compiled against 0.1.3 must be recompiled
 - `MediaTailorEvent` has the new subclass `Warning`. This is not source-compatible for an exhaustive `when` over `MediaTailorEvent` without an `else` branch: it needs a branch for `Warning`
 
 ## [0.1.3] - 2025-12-17

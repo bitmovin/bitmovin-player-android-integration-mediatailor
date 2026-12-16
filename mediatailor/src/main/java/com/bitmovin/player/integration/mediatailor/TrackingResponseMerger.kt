@@ -3,80 +3,64 @@ package com.bitmovin.player.integration.mediatailor
 import com.bitmovin.player.integration.mediatailor.model.Ad
 import com.bitmovin.player.integration.mediatailor.model.Avail
 import com.bitmovin.player.integration.mediatailor.model.TrackingEvent
-import java.net.URLDecoder
-import java.net.URLEncoder
 
-/**
- * Merges a partial (paged) tracking response into the already known avails.
- *
- * Only adds or updates, never removes: an avail, ad or tracking event missing from a paged response only means that
- * there is nothing new for it. The start time and duration of an avail/ad jitter between responses, so avails are
- * matched by `availId`, ads by `adId` and tracking events by `(eventId, eventType, beaconUrls)` (`eventId` is not
- * unique within an ad). On a match, the incoming value wins, except for `adVerifications`, which is kept from the
- * known ad if the incoming ad has none. The result is sorted by start time.
- */
-internal fun mergeAvails(existing: List<Avail>, incoming: List<Avail>): List<Avail> {
-    val merged = LinkedHashMap<String, Avail>()
-    existing.forEach { merged[it.availId] = it }
-    incoming.forEach { incomingAvail ->
-        val existingAvail = merged[incomingAvail.availId]
-        merged[incomingAvail.availId] = if (existingAvail == null) {
-            incomingAvail
-        } else {
-            incomingAvail.copy(ads = mergeAds(existingAvail.ads, incomingAvail.ads))
+internal interface TrackingResponseMerger {
+    /**
+     * Merges a paged response into the known avails. Only adds or updates: missing items mean nothing new. Matched by
+     * `availId`, `adId` and `(eventId, eventType, beaconUrls)`, as times jitter between responses. Known ad
+     * verifications are kept if the incoming ad has none.
+     */
+    fun merge(existing: List<Avail>, incoming: List<Avail>): List<Avail>
+
+    /** Drops avails that ended before [cutoff], a playback time in seconds. `null` keeps all. */
+    fun dropEndedBefore(avails: List<Avail>, cutoff: Double?): List<Avail>
+}
+
+internal class DefaultTrackingResponseMerger : TrackingResponseMerger {
+    override fun merge(existing: List<Avail>, incoming: List<Avail>): List<Avail> {
+        val merged = LinkedHashMap<String, Avail>()
+        existing.forEach { merged[it.availId] = it }
+        incoming.forEach { incomingAvail ->
+            val existingAvail = merged[incomingAvail.availId]
+            merged[incomingAvail.availId] = if (existingAvail == null) {
+                incomingAvail
+            } else {
+                incomingAvail.copy(ads = mergeAds(existingAvail.ads, incomingAvail.ads))
+            }
         }
+        return merged.values.sortedBy { it.startTimeInSeconds }
     }
-    return merged.values.sortedBy { it.startTimeInSeconds }
-}
 
-private fun mergeAds(existing: List<Ad>, incoming: List<Ad>): List<Ad> {
-    val merged = LinkedHashMap<String, Ad>()
-    existing.forEach { merged[it.adId] = it }
-    incoming.forEach { incomingAd ->
-        val existingAd = merged[incomingAd.adId]
-        merged[incomingAd.adId] = if (existingAd == null) {
-            incomingAd
-        } else {
-            incomingAd.copy(
-                trackingEvents = mergeTrackingEvents(existingAd.trackingEvents, incomingAd.trackingEvents),
-                // MediaTailor repeats a known ad with `"adVerifications": []`, which must not drop the known ones.
-                adVerifications = incomingAd.adVerifications.takeUnless { it.isEmpty } ?: existingAd.adVerifications,
-            )
+    override fun dropEndedBefore(avails: List<Avail>, cutoff: Double?): List<Avail> {
+        if (cutoff == null) return avails
+        return avails.filter { it.startTimeInSeconds + it.durationInSeconds >= cutoff }
+    }
+
+    private fun mergeAds(existing: List<Ad>, incoming: List<Ad>): List<Ad> {
+        val merged = LinkedHashMap<String, Ad>()
+        existing.forEach { merged[it.adId] = it }
+        incoming.forEach { incomingAd ->
+            val existingAd = merged[incomingAd.adId]
+            merged[incomingAd.adId] = if (existingAd == null) {
+                incomingAd
+            } else {
+                incomingAd.copy(
+                    trackingEvents = mergeTrackingEvents(existingAd.trackingEvents, incomingAd.trackingEvents),
+                    // MediaTailor repeats a known ad with `"adVerifications": []`, which must not drop the known ones
+                    adVerifications = incomingAd.adVerifications.takeUnless { it.isEmpty }
+                        ?: existingAd.adVerifications,
+                )
+            }
         }
+        return merged.values.sortedBy { it.startTimeInSeconds }
     }
-    return merged.values.sortedBy { it.startTimeInSeconds }
-}
 
-private fun mergeTrackingEvents(existing: List<TrackingEvent>, incoming: List<TrackingEvent>): List<TrackingEvent> {
-    val merged = LinkedHashMap<Triple<String, String, List<String>>, TrackingEvent>()
-    (existing + incoming).forEach { merged[Triple(it.eventId, it.eventType, it.beaconUrls)] = it }
-    return merged.values.toList()
-}
-
-/**
- * Drops avails that ended before [cutoff], a playback time of the player. Without a [cutoff] nothing is dropped.
- *
- * Merging paged responses only ever adds avails, so on a long linear stream the known avails would grow without
- * bound. Avail times are compared with the player's playback time, as the ad playback tracking does.
- */
-internal fun List<Avail>.dropEndedBefore(cutoff: Double?): List<Avail> {
-    if (cutoff == null) return this
-    return filter { it.endInSeconds() >= cutoff }
-}
-
-private fun Avail.endInSeconds(): Double = startTimeInSeconds + durationInSeconds
-
-/**
- * Appends the `aws.nextToken` query parameter to this url, keeping existing query parameters.
- *
- * MediaTailor returns the token sometimes already percent-encoded and sometimes not. It is decoded first and then
- * encoded exactly once, so that base64 characters (`+`, `/`, `=`) are always sent percent-encoded.
- */
-internal fun String.withNextToken(nextToken: String): String {
-    // URLDecoder turns `+` into a space, but in a base64 token it is a literal plus.
-    val decodedToken = URLDecoder.decode(nextToken.replace("+", "%2B"), "UTF-8")
-    // URLEncoder encodes a space as `+`, which is not a valid percent-encoding in this context.
-    val encodedToken = URLEncoder.encode(decodedToken, "UTF-8").replace("+", "%20")
-    val separator = if (contains('?')) "&" else "?"
-    return "$this${separator}aws.nextToken=$encodedToken"
+    private fun mergeTrackingEvents(
+        existing: List<TrackingEvent>,
+        incoming: List<TrackingEvent>,
+    ): List<TrackingEvent> {
+        val merged = LinkedHashMap<Triple<String, String, List<String>>, TrackingEvent>()
+        (existing + incoming).forEach { merged[Triple(it.eventId, it.eventType, it.beaconUrls)] = it }
+        return merged.values.toList()
+    }
 }

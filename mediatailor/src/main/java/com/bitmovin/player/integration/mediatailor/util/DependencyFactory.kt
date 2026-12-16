@@ -11,8 +11,14 @@ import com.bitmovin.player.integration.mediatailor.DefaultAdPlaybackTracker
 import com.bitmovin.player.integration.mediatailor.DefaultAdsMapper
 import com.bitmovin.player.integration.mediatailor.DefaultMediaTailorSession
 import com.bitmovin.player.integration.mediatailor.DefaultMediaTailorSessionEventEmitter
+import com.bitmovin.player.integration.mediatailor.DefaultNextTokenUrlBuilder
+import com.bitmovin.player.integration.mediatailor.DefaultTrackingDataFetcher
+import com.bitmovin.player.integration.mediatailor.DefaultTrackingResponseMerger
 import com.bitmovin.player.integration.mediatailor.MediaTailorSession
 import com.bitmovin.player.integration.mediatailor.MediaTailorSessionEventEmitter
+import com.bitmovin.player.integration.mediatailor.PagedTrackingDataFetcher
+import com.bitmovin.player.integration.mediatailor.TrackingDataFetcher
+import com.bitmovin.player.integration.mediatailor.api.MediaTailorAssetType
 import com.bitmovin.player.integration.mediatailor.api.MediaTailorSessionConfig
 import com.bitmovin.player.integration.mediatailor.eventEmitter.DefaultEventEmitter
 import com.bitmovin.player.integration.mediatailor.eventEmitter.InternalEventEmitter
@@ -63,7 +69,27 @@ internal class DependencyFactory {
             player,
             httpClient,
             adsMapper,
+            this,
         )
+
+    fun createTrackingDataFetcher(
+        player: Player,
+        httpClient: HttpClient,
+        trackingUrl: String,
+        assetType: MediaTailorAssetType,
+    ): TrackingDataFetcher = if (
+        assetType is MediaTailorAssetType.Linear && assetType.config.trackingRequestPaginationEnabled
+    ) {
+        PagedTrackingDataFetcher(
+            trackingUrl,
+            httpClient,
+            pruningCutoff = { player.dvrPruningCutoff() },
+            trackingResponseMerger = DefaultTrackingResponseMerger(),
+            nextTokenUrlBuilder = DefaultNextTokenUrlBuilder(),
+        )
+    } else {
+        DefaultTrackingDataFetcher(trackingUrl, httpClient)
+    }
 
     fun createAdsMapper(): AdsMapper = DefaultAdsMapper()
     fun createHttpClient(): HttpClient = DefaultHttpClient()

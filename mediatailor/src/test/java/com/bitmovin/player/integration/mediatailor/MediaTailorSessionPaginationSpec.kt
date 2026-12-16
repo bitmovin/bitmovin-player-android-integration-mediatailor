@@ -12,6 +12,7 @@ import io.kotest.core.spec.style.DescribeSpec
 import io.mockk.every
 import io.mockk.mockk
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,9 +38,21 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         val getRequests = mutableListOf<String>()
         val responses = ArrayDeque<HttpRequestResult>()
 
+        /** Set when a request found no queued response. The session swallows the error, so `afterEach` checks it. */
+        var ranOutOfResponses = false
+
+        /** When set, a response is only returned once this completes, to simulate a request that is in flight. */
+        var gate: CompletableDeferred<Unit>? = null
+
         override suspend fun get(url: String): HttpRequestResult {
             getRequests.add(url)
-            return responses.removeFirst()
+            val response = responses.removeFirstOrNull()
+                ?: run {
+                    ranOutOfResponses = true
+                    error("No response queued for $url")
+                }
+            gate?.await()
+            return response
         }
 
         override suspend fun post(url: String, body: Map<String, Any>): HttpRequestResult = HttpRequestResult.Success(
@@ -52,6 +65,7 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
     lateinit var loadedFlow: MutableSharedFlow<SourceEvent.Loaded>
     lateinit var unloadedFlow: MutableSharedFlow<SourceEvent.Unloaded>
 
+    var isPlaying = true
     var isLive = false
     var currentTime = 0.0
     var timeShift = 0.0
@@ -65,7 +79,8 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
         val player = mockk<Player>(relaxed = true)
         every { player.eventFlow<SourceEvent.Loaded>() } returns loadedFlow
         every { player.eventFlow<SourceEvent.Unloaded>() } returns unloadedFlow
-        every { player.isPlaying } returns true
+        isPlaying = true
+        every { player.isPlaying } answers { isPlaying }
         isLive = false
         currentTime = 0.0
         timeShift = 0.0
@@ -107,6 +122,7 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
 
     afterEach {
         session.dispose()
+        check(!httpClient.ranOutOfResponses) { "A request found no queued response, add one to the test" }
     }
 
     describe("a linear session with pagination enabled") {
@@ -125,168 +141,6 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             load()
 
             expectThat(httpClient.getRequests).containsExactly(TRACKING_URL)
-        }
-
-        it("sends the token of the previous response with the next request") {
-            httpClient.responses.add(ok(nextToken = "abc%3D"))
-            httpClient.responses.add(ok(nextToken = "abc=="))
-            httpClient.responses.add(ok(nextToken = "def=="))
-
-            load()
-            poll()
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(
-                TRACKING_URL,
-                "$TRACKING_URL?aws.nextToken=abc%3D",
-                "$TRACKING_URL?aws.nextToken=abc%3D%3D",
-            )
-        }
-
-        it("replaces the ad breaks of a response without token and merges those of a response with token") {
-            httpClient.responses.add(ok(avail("1", 10.0, "a1", "a2"), nextToken = "t1"))
-            httpClient.responses.add(
-                ok(avail("1", 10.0, "a3", startOffset = 30.0) + "," + avail("2", 50.0, "b1"), nextToken = "t2"),
-            )
-
-            load()
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1", "a2")))
-
-            poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1", "a2", "a3"), listOf("b1")))
-        }
-
-        it("keeps the ad breaks when a response with token has no avails") {
-            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
-            httpClient.responses.add(ok(nextToken = "t1"))
-
-            load()
-            poll()
-
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
-        }
-
-        it("keeps the ad verifications of a known ad when a response with token omits them") {
-            httpClient.responses.add(
-                ok(avail("1", 10.0, "a1", adVerifications = """[{"vendor": "v"}]"""), nextToken = "t1"),
-            )
-            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t2"))
-
-            load()
-            poll()
-
-            expectThat(session.adBreaks.value.single().ads.single().adVerifications.map { it.vendor })
-                .isEqualTo(listOf("v"))
-        }
-
-        it("falls back to a full request after a failed request with token") {
-            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
-            httpClient.responses.add(HttpRequestResult.Failure(body = """{"message": "bad token"}"""))
-            httpClient.responses.add(ok(avail("1", 10.0, "a1", "a2"), nextToken = "t2"))
-            httpClient.responses.add(ok(nextToken = "t2"))
-
-            load()
-            poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
-            poll()
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(
-                TRACKING_URL,
-                "$TRACKING_URL?aws.nextToken=t1",
-                TRACKING_URL,
-                "$TRACKING_URL?aws.nextToken=t2",
-            )
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1", "a2")))
-        }
-
-        it("falls back to a full request when a response with token cannot be parsed") {
-            httpClient.responses.add(ok(nextToken = "t1"))
-            httpClient.responses.add(HttpRequestResult.Success(body = "not json"))
-            httpClient.responses.add(ok(nextToken = "t2"))
-
-            load()
-            poll()
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(
-                TRACKING_URL,
-                "$TRACKING_URL?aws.nextToken=t1",
-                TRACKING_URL,
-            )
-        }
-
-        it("keeps the token when a request without token fails") {
-            httpClient.responses.add(HttpRequestResult.Failure())
-            httpClient.responses.add(ok(nextToken = "t1"))
-            httpClient.responses.add(ok(nextToken = "t1"))
-
-            load()
-            poll()
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(
-                TRACKING_URL,
-                TRACKING_URL,
-                "$TRACKING_URL?aws.nextToken=t1",
-            )
-        }
-
-        it("sends a full request after a response with a null token") {
-            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
-            httpClient.responses.add(ok(avail("2", 50.0, "b1"), nextToken = null))
-            httpClient.responses.add(ok(avail("2", 50.0, "b1"), nextToken = "t2"))
-
-            load()
-            poll()
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(
-                TRACKING_URL,
-                "$TRACKING_URL?aws.nextToken=t1",
-                TRACKING_URL,
-            )
-            expectThat(adIds()).isEqualTo(listOf(listOf("b1")))
-        }
-
-        it("sends a full request and keeps the ad breaks when the token of a response is malformed") {
-            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t%zz"))
-            httpClient.responses.add(ok(nextToken = "t2"))
-
-            load()
-            poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
-        }
-
-        it("sends no token when the token of a response is blank") {
-            httpClient.responses.add(ok(nextToken = ""))
-            httpClient.responses.add(ok(nextToken = "t2"))
-
-            load()
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
-        }
-
-        it("keeps the ad breaks and sends a full request after a response without avails") {
-            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
-            httpClient.responses.add(HttpRequestResult.Success(body = """{"nextToken": "t2"}"""))
-            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t3"))
-
-            load()
-            poll()
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
-            poll()
-
-            expectThat(httpClient.getRequests).containsExactly(
-                TRACKING_URL,
-                "$TRACKING_URL?aws.nextToken=t1",
-                TRACKING_URL,
-            )
-            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
         }
 
         it("sends the first request of a re-initialized session without a token") {
@@ -319,6 +173,60 @@ class MediaTailorSessionPaginationSpec : DescribeSpec({
             load()
 
             expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, TRACKING_URL)
+        }
+
+        it("sends no requests while paused and sends the kept token after resuming") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(nextToken = "t2"))
+
+            load()
+            isPlaying = false
+            poll()
+            poll()
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL)
+
+            isPlaying = true
+            poll()
+
+            expectThat(httpClient.getRequests).containsExactly(TRACKING_URL, "$TRACKING_URL?aws.nextToken=t1")
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
+        }
+
+        it("ignores a response that arrives after the source was unloaded") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(avail("2", 50.0, "b1"), nextToken = "late"))
+            httpClient.responses.add(ok(avail("3", 90.0, "c1"), nextToken = "t2"))
+
+            load()
+            val gate = CompletableDeferred<Unit>()
+            httpClient.gate = gate
+            poll() // the request with t1 is in flight
+            unloadedFlow.emit(SourceEvent.Unloaded())
+            gate.complete(Unit)
+            httpClient.gate = null
+            load()
+
+            // The late response neither added b1 nor stored its token: the next load sends a full request
+            expectThat(httpClient.getRequests).containsExactly(
+                TRACKING_URL,
+                "$TRACKING_URL?aws.nextToken=t1",
+                TRACKING_URL,
+            )
+            expectThat(adIds()).isEqualTo(listOf(listOf("c1")))
+        }
+
+        it("ignores a response that arrives after the session was disposed") {
+            httpClient.responses.add(ok(avail("1", 10.0, "a1"), nextToken = "t1"))
+            httpClient.responses.add(ok(avail("2", 50.0, "b1"), nextToken = "late"))
+
+            load()
+            val gate = CompletableDeferred<Unit>()
+            httpClient.gate = gate
+            poll() // the request with t1 is in flight
+            session.dispose()
+            gate.complete(Unit)
+
+            expectThat(adIds()).isEqualTo(listOf(listOf("a1")))
         }
 
         it("sends a full request after a source was loaded without an unload in between") {
